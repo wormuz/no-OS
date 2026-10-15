@@ -10146,6 +10146,208 @@ int32_t ad9361_setup_transaction_start(
 	return 0;
 }
 
+static int32_t ad9361_setup_post_cp_transaction_poll(
+		struct ad9361_rf_phy *phy,
+		struct ad9361_setup_transaction *transaction)
+{
+	int32_t ret = 0;
+
+	switch (transaction->stage) {
+	case AD9361_SETUP_TRANSACTION_POST_CP_BEGIN:
+		/* Initial synthesizer programming always targets the internal PLLs.
+		 * Restore the caller's external-LO policy only after both rates and
+		 * their band-control side effects have completed, as in legacy setup. */
+		phy->pdata->use_ext_rx_lo = false;
+		phy->pdata->use_ext_tx_lo = false;
+		transaction->stage =
+			AD9361_SETUP_TRANSACTION_POST_CP_RX_RFPLL_START;
+		return 1;
+	case AD9361_SETUP_TRANSACTION_POST_CP_RX_RFPLL_START:
+		ret = ad9361_setup_post_cp_rfpll_start(transaction, false);
+		if (ret < 0)
+			return ret;
+		transaction->stage =
+			AD9361_SETUP_TRANSACTION_POST_CP_RX_RFPLL_WAIT;
+		return 1;
+	case AD9361_SETUP_TRANSACTION_POST_CP_RX_RFPLL_WAIT:
+		phy->setup_transaction = NULL;
+		ret = ad9361_rfpll_rate_transaction_poll(
+			phy, &transaction->post_cp_rfpll_job);
+		ret = ad9361_poll_result_check(phy, ret);
+		phy->setup_transaction = transaction;
+		if (ret == 1)
+			return 1;
+		if (ret < 0)
+			return ret;
+		transaction->stage =
+			AD9361_SETUP_TRANSACTION_POST_CP_RX_GAIN_START;
+		return 1;
+	case AD9361_SETUP_TRANSACTION_POST_CP_RX_GAIN_START:
+		phy->setup_transaction = NULL;
+		ret = ad9361_gain_table_transaction_start(
+			phy, ad9361_from_clk(transaction->post_cp_rate_hz),
+			GT_RX1 | GT_RX2, &transaction->post_cp_gain_table_job);
+		phy->setup_transaction = transaction;
+		if (ret < 0)
+			return ret;
+		transaction->stage =
+			AD9361_SETUP_TRANSACTION_POST_CP_RX_GAIN_WAIT;
+		return 1;
+	case AD9361_SETUP_TRANSACTION_POST_CP_RX_GAIN_WAIT:
+		phy->setup_transaction = NULL;
+		ret = ad9361_gain_table_transaction_poll(
+			phy, &transaction->post_cp_gain_table_job);
+		ret = ad9361_poll_result_check(phy, ret);
+		phy->setup_transaction = transaction;
+		if (ret == 1)
+			return 1;
+		if (ret < 0)
+			return ret;
+		transaction->stage = AD9361_SETUP_TRANSACTION_POST_CP_RX_BAND;
+		return 1;
+	case AD9361_SETUP_TRANSACTION_POST_CP_RX_BAND:
+		phy->setup_transaction = NULL;
+		ret = ad9361_ext_band_transaction_start(
+			phy, false, ad9361_from_clk(transaction->post_cp_rate_hz),
+			&transaction->post_cp_rx_band_job);
+		phy->setup_transaction = transaction;
+		if (ret < 0)
+			return ret;
+		transaction->stage =
+			AD9361_SETUP_TRANSACTION_POST_CP_RX_BAND_WAIT;
+		return 1;
+	case AD9361_SETUP_TRANSACTION_POST_CP_RX_BAND_WAIT:
+		phy->setup_transaction = NULL;
+		ret = ad9361_ext_band_transaction_poll(
+			phy, &transaction->post_cp_rx_band_job);
+		ret = ad9361_poll_result_check(phy, ret);
+		phy->setup_transaction = transaction;
+		if (ret == 1)
+			return 1;
+		if (ret < 0)
+			return ret;
+		transaction->stage = AD9361_SETUP_TRANSACTION_POST_CP_RX_READBACK;
+		return 1;
+	case AD9361_SETUP_TRANSACTION_POST_CP_RX_READBACK:
+		ret = ad9361_rfpll_recalc_rate_checked(
+			phy->ref_clk_scale[RX_RFPLL], &phy->clks[RX_RFPLL]->rate);
+		if (ret < 0)
+			return ret;
+		phy->rfpll_requested[0] = transaction->post_cp_rate_hz;
+		phy->rfpll_requested_valid[0] = true;
+		transaction->clock_rate_update_active = false;
+		transaction->stage = AD9361_SETUP_TRANSACTION_POST_CP_RX_REF_ENABLE;
+		return 1;
+	case AD9361_SETUP_TRANSACTION_POST_CP_RX_REF_ENABLE:
+		phy->setup_transaction = NULL;
+		ret = clk_prepare_enable(phy->clks[RX_REFCLK]);
+		phy->setup_transaction = transaction;
+		if (ret < 0)
+			return ret;
+		transaction->stage = AD9361_SETUP_TRANSACTION_POST_CP_RX_PLL_ENABLE;
+		return 1;
+	case AD9361_SETUP_TRANSACTION_POST_CP_RX_PLL_ENABLE:
+		phy->setup_transaction = NULL;
+		ret = clk_prepare_enable(phy->clks[RX_RFPLL]);
+		phy->setup_transaction = transaction;
+		if (ret < 0)
+			return ret;
+		transaction->stage = AD9361_SETUP_TRANSACTION_POST_CP_TX_RFPLL_START;
+		return 1;
+	case AD9361_SETUP_TRANSACTION_POST_CP_TX_RFPLL_START:
+		ret = ad9361_setup_post_cp_rfpll_start(transaction, true);
+		if (ret < 0)
+			return ret;
+		transaction->stage = AD9361_SETUP_TRANSACTION_POST_CP_TX_RFPLL_WAIT;
+		return 1;
+	case AD9361_SETUP_TRANSACTION_POST_CP_TX_RFPLL_WAIT:
+		phy->setup_transaction = NULL;
+		ret = ad9361_rfpll_rate_transaction_poll(
+			phy, &transaction->post_cp_rfpll_job);
+		ret = ad9361_poll_result_check(phy, ret);
+		phy->setup_transaction = transaction;
+		if (ret == 1)
+			return 1;
+		if (ret < 0)
+			return ret;
+		transaction->stage = AD9361_SETUP_TRANSACTION_POST_CP_TX_BAND;
+		return 1;
+	case AD9361_SETUP_TRANSACTION_POST_CP_TX_BAND:
+		phy->setup_transaction = NULL;
+		ret = ad9361_ext_band_transaction_start(
+			phy, true, ad9361_from_clk(transaction->post_cp_rate_hz),
+			&transaction->post_cp_tx_band_job);
+		phy->setup_transaction = transaction;
+		if (ret < 0)
+			return ret;
+		transaction->stage =
+			AD9361_SETUP_TRANSACTION_POST_CP_TX_BAND_WAIT;
+		return 1;
+	case AD9361_SETUP_TRANSACTION_POST_CP_TX_BAND_WAIT:
+		phy->setup_transaction = NULL;
+		ret = ad9361_ext_band_transaction_poll(
+			phy, &transaction->post_cp_tx_band_job);
+		ret = ad9361_poll_result_check(phy, ret);
+		phy->setup_transaction = transaction;
+		if (ret == 1)
+			return 1;
+		if (ret < 0)
+			return ret;
+		transaction->stage = AD9361_SETUP_TRANSACTION_POST_CP_TX_READBACK;
+		return 1;
+	case AD9361_SETUP_TRANSACTION_POST_CP_TX_READBACK:
+		ret = ad9361_rfpll_recalc_rate_checked(
+			phy->ref_clk_scale[TX_RFPLL], &phy->clks[TX_RFPLL]->rate);
+		if (ret < 0)
+			return ret;
+		phy->rfpll_requested[1] = transaction->post_cp_rate_hz;
+		phy->rfpll_requested_valid[1] = true;
+		transaction->clock_rate_update_active = false;
+		transaction->stage = AD9361_SETUP_TRANSACTION_POST_CP_TX_REF_ENABLE;
+		return 1;
+	case AD9361_SETUP_TRANSACTION_POST_CP_TX_REF_ENABLE:
+		phy->setup_transaction = NULL;
+		ret = clk_prepare_enable(phy->clks[TX_REFCLK]);
+		phy->setup_transaction = transaction;
+		if (ret < 0)
+			return ret;
+		transaction->stage = AD9361_SETUP_TRANSACTION_POST_CP_TX_PLL_ENABLE;
+		return 1;
+	case AD9361_SETUP_TRANSACTION_POST_CP_TX_PLL_ENABLE:
+		phy->setup_transaction = NULL;
+		ret = clk_prepare_enable(phy->clks[TX_RFPLL]);
+		phy->setup_transaction = transaction;
+		if (ret < 0)
+			return ret;
+		transaction->stage =
+			AD9361_SETUP_TRANSACTION_POST_CP_RESTORE_LO_POLICY;
+		return 1;
+	case AD9361_SETUP_TRANSACTION_POST_CP_RESTORE_LO_POLICY:
+		phy->pdata->use_ext_rx_lo = transaction->use_ext_rx_lo;
+		phy->pdata->use_ext_tx_lo = transaction->use_ext_tx_lo;
+		transaction->stage = AD9361_SETUP_TRANSACTION_POST_CP_RX_MUX;
+		return 1;
+	case AD9361_SETUP_TRANSACTION_POST_CP_RX_MUX:
+		ret = ad9361_setup_post_cp_mux_step(transaction, false);
+		if (ret == 1)
+			return 1;
+		if (ret < 0)
+			return ret;
+		transaction->stage = AD9361_SETUP_TRANSACTION_POST_CP_TX_MUX;
+		return 1;
+	case AD9361_SETUP_TRANSACTION_POST_CP_TX_MUX:
+		ret = ad9361_setup_post_cp_mux_step(transaction, true);
+		if (ret == 1)
+			return 1;
+		if (ret < 0)
+			return ret;
+		transaction->stage = AD9361_SETUP_TRANSACTION_GM_START;
+		return 1;
+	default:
+		return -EINVAL;
+	}
+}
+
 int32_t ad9361_setup_transaction_poll(
 		struct ad9361_rf_phy *phy,
 		struct ad9361_setup_transaction *transaction)
@@ -10194,6 +10396,14 @@ int32_t ad9361_setup_transaction_poll(
 	}
 	if (ad9361_calibration_state_unknown(phy))
 		return ad9361_setup_transaction_finish(transaction, -EIO);
+
+	if (transaction->stage >= AD9361_SETUP_TRANSACTION_POST_CP_BEGIN &&
+	    transaction->stage <= AD9361_SETUP_TRANSACTION_POST_CP_TX_MUX) {
+		ret = ad9361_setup_post_cp_transaction_poll(phy, transaction);
+		if (ret < 0)
+			goto prefix_failure;
+		return ret;
+	}
 
 	polled_stage = transaction->stage;
 	switch (transaction->stage) {
@@ -10646,213 +10856,6 @@ int32_t ad9361_setup_transaction_poll(
 			return ad9361_setup_transaction_finish(transaction, ret);
 		transaction->stage = AD9361_SETUP_TRANSACTION_POST_CP_BEGIN;
 		return 1;
-	case AD9361_SETUP_TRANSACTION_POST_CP_BEGIN:
-		/* Initial synthesizer programming always targets the internal PLLs.
-		 * Restore the caller's external-LO policy only after both rates and
-		 * their band-control side effects have completed, as in legacy setup. */
-		phy->pdata->use_ext_rx_lo = false;
-		phy->pdata->use_ext_tx_lo = false;
-		transaction->stage =
-			AD9361_SETUP_TRANSACTION_POST_CP_RX_RFPLL_START;
-		return 1;
-	case AD9361_SETUP_TRANSACTION_POST_CP_RX_RFPLL_START:
-		ret = ad9361_setup_post_cp_rfpll_start(transaction, false);
-		if (ret < 0)
-			goto prefix_failure;
-		transaction->stage =
-			AD9361_SETUP_TRANSACTION_POST_CP_RX_RFPLL_WAIT;
-		return 1;
-	case AD9361_SETUP_TRANSACTION_POST_CP_RX_RFPLL_WAIT:
-		phy->setup_transaction = NULL;
-		ret = ad9361_rfpll_rate_transaction_poll(
-			phy, &transaction->post_cp_rfpll_job);
-		ret = ad9361_poll_result_check(phy, ret);
-		phy->setup_transaction = transaction;
-		if (ret == 1)
-			return 1;
-		if (ret < 0)
-			goto prefix_failure;
-		transaction->stage =
-			AD9361_SETUP_TRANSACTION_POST_CP_RX_GAIN_START;
-		return 1;
-	case AD9361_SETUP_TRANSACTION_POST_CP_RX_GAIN_START:
-		phy->setup_transaction = NULL;
-		ret = ad9361_gain_table_transaction_start(
-			phy, ad9361_from_clk(transaction->post_cp_rate_hz),
-			GT_RX1 | GT_RX2, &transaction->post_cp_gain_table_job);
-		phy->setup_transaction = transaction;
-		if (ret < 0)
-			goto prefix_failure;
-		transaction->stage =
-			AD9361_SETUP_TRANSACTION_POST_CP_RX_GAIN_WAIT;
-		return 1;
-	case AD9361_SETUP_TRANSACTION_POST_CP_RX_GAIN_WAIT:
-		phy->setup_transaction = NULL;
-		ret = ad9361_gain_table_transaction_poll(
-			phy, &transaction->post_cp_gain_table_job);
-		ret = ad9361_poll_result_check(phy, ret);
-		phy->setup_transaction = transaction;
-		if (ret == 1)
-			return 1;
-		if (ret < 0)
-			goto prefix_failure;
-		transaction->stage = AD9361_SETUP_TRANSACTION_POST_CP_RX_BAND;
-		return 1;
-	case AD9361_SETUP_TRANSACTION_POST_CP_RX_BAND:
-		phy->setup_transaction = NULL;
-		ret = ad9361_ext_band_transaction_start(
-			phy, false, ad9361_from_clk(transaction->post_cp_rate_hz),
-			&transaction->post_cp_rx_band_job);
-		phy->setup_transaction = transaction;
-		if (ret < 0)
-			goto prefix_failure;
-		transaction->stage =
-			AD9361_SETUP_TRANSACTION_POST_CP_RX_BAND_WAIT;
-		return 1;
-	case AD9361_SETUP_TRANSACTION_POST_CP_RX_BAND_WAIT:
-		phy->setup_transaction = NULL;
-		ret = ad9361_ext_band_transaction_poll(
-			phy, &transaction->post_cp_rx_band_job);
-		ret = ad9361_poll_result_check(phy, ret);
-		phy->setup_transaction = transaction;
-		if (ret == 1)
-			return 1;
-		if (ret < 0)
-			goto prefix_failure;
-		transaction->stage = AD9361_SETUP_TRANSACTION_POST_CP_RX_READBACK;
-		return 1;
-	case AD9361_SETUP_TRANSACTION_POST_CP_RX_READBACK:
-		ret = ad9361_rfpll_recalc_rate_checked(
-			phy->ref_clk_scale[RX_RFPLL], &phy->clks[RX_RFPLL]->rate);
-		if (ret < 0)
-			goto prefix_failure;
-		phy->rfpll_requested[0] = transaction->post_cp_rate_hz;
-		phy->rfpll_requested_valid[0] = true;
-		transaction->clock_rate_update_active = false;
-		transaction->stage = AD9361_SETUP_TRANSACTION_POST_CP_RX_REF_ENABLE;
-		return 1;
-	case AD9361_SETUP_TRANSACTION_POST_CP_RX_REF_ENABLE:
-		phy->setup_transaction = NULL;
-		ret = clk_prepare_enable(phy->clks[RX_REFCLK]);
-		phy->setup_transaction = transaction;
-		if (ret < 0)
-			goto prefix_failure;
-		transaction->stage = AD9361_SETUP_TRANSACTION_POST_CP_RX_PLL_ENABLE;
-		return 1;
-	case AD9361_SETUP_TRANSACTION_POST_CP_RX_PLL_ENABLE:
-		phy->setup_transaction = NULL;
-		ret = clk_prepare_enable(phy->clks[RX_RFPLL]);
-		phy->setup_transaction = transaction;
-		if (ret < 0)
-			goto prefix_failure;
-		transaction->stage = AD9361_SETUP_TRANSACTION_POST_CP_TX_RFPLL_START;
-		return 1;
-	case AD9361_SETUP_TRANSACTION_POST_CP_TX_RFPLL_START:
-		ret = ad9361_setup_post_cp_rfpll_start(transaction, true);
-		if (ret < 0)
-			goto prefix_failure;
-		transaction->stage = AD9361_SETUP_TRANSACTION_POST_CP_TX_RFPLL_WAIT;
-		return 1;
-	case AD9361_SETUP_TRANSACTION_POST_CP_TX_RFPLL_WAIT:
-		phy->setup_transaction = NULL;
-		ret = ad9361_rfpll_rate_transaction_poll(
-			phy, &transaction->post_cp_rfpll_job);
-		ret = ad9361_poll_result_check(phy, ret);
-		phy->setup_transaction = transaction;
-		if (ret == 1)
-			return 1;
-		if (ret < 0)
-			goto prefix_failure;
-		transaction->stage = AD9361_SETUP_TRANSACTION_POST_CP_TX_BAND;
-		return 1;
-	case AD9361_SETUP_TRANSACTION_POST_CP_TX_BAND:
-		phy->setup_transaction = NULL;
-		ret = ad9361_ext_band_transaction_start(
-			phy, true, ad9361_from_clk(transaction->post_cp_rate_hz),
-			&transaction->post_cp_tx_band_job);
-		phy->setup_transaction = transaction;
-		if (ret < 0)
-			goto prefix_failure;
-		transaction->stage =
-			AD9361_SETUP_TRANSACTION_POST_CP_TX_BAND_WAIT;
-		return 1;
-	case AD9361_SETUP_TRANSACTION_POST_CP_TX_BAND_WAIT:
-		phy->setup_transaction = NULL;
-		ret = ad9361_ext_band_transaction_poll(
-			phy, &transaction->post_cp_tx_band_job);
-		ret = ad9361_poll_result_check(phy, ret);
-		phy->setup_transaction = transaction;
-		if (ret == 1)
-			return 1;
-		if (ret < 0)
-			goto prefix_failure;
-		transaction->stage = AD9361_SETUP_TRANSACTION_POST_CP_TX_READBACK;
-		return 1;
-	case AD9361_SETUP_TRANSACTION_POST_CP_TX_READBACK:
-		ret = ad9361_rfpll_recalc_rate_checked(
-			phy->ref_clk_scale[TX_RFPLL], &phy->clks[TX_RFPLL]->rate);
-		if (ret < 0)
-			goto prefix_failure;
-		phy->rfpll_requested[1] = transaction->post_cp_rate_hz;
-		phy->rfpll_requested_valid[1] = true;
-		transaction->clock_rate_update_active = false;
-		transaction->stage = AD9361_SETUP_TRANSACTION_POST_CP_TX_REF_ENABLE;
-		return 1;
-	case AD9361_SETUP_TRANSACTION_POST_CP_TX_REF_ENABLE:
-		phy->setup_transaction = NULL;
-		ret = clk_prepare_enable(phy->clks[TX_REFCLK]);
-		phy->setup_transaction = transaction;
-		if (ret < 0)
-			goto prefix_failure;
-		transaction->stage = AD9361_SETUP_TRANSACTION_POST_CP_TX_PLL_ENABLE;
-		return 1;
-	case AD9361_SETUP_TRANSACTION_POST_CP_TX_PLL_ENABLE:
-		phy->setup_transaction = NULL;
-		ret = clk_prepare_enable(phy->clks[TX_RFPLL]);
-		phy->setup_transaction = transaction;
-		if (ret < 0)
-			goto prefix_failure;
-		transaction->stage =
-			AD9361_SETUP_TRANSACTION_POST_CP_RESTORE_LO_POLICY;
-		return 1;
-	case AD9361_SETUP_TRANSACTION_POST_CP_RESTORE_LO_POLICY:
-		phy->pdata->use_ext_rx_lo = transaction->use_ext_rx_lo;
-		phy->pdata->use_ext_tx_lo = transaction->use_ext_tx_lo;
-		transaction->stage = AD9361_SETUP_TRANSACTION_POST_CP_RX_MUX;
-		return 1;
-	case AD9361_SETUP_TRANSACTION_POST_CP_RX_MUX:
-		ret = ad9361_setup_post_cp_mux_step(transaction, false);
-		if (ret == 1)
-			return 1;
-		if (ret < 0)
-			goto prefix_failure;
-		transaction->stage = AD9361_SETUP_TRANSACTION_POST_CP_TX_MUX;
-		return 1;
-	case AD9361_SETUP_TRANSACTION_POST_CP_TX_MUX:
-		ret = ad9361_setup_post_cp_mux_step(transaction, true);
-		if (ret == 1)
-			return 1;
-		if (ret < 0)
-			goto prefix_failure;
-		transaction->stage = AD9361_SETUP_TRANSACTION_GM_START;
-		return 1;
-	default:
-		break;
-	}
-	if (ret < 0)
-		goto prefix_failure;
-	if (transaction->stage <= AD9361_SETUP_TRANSACTION_PRE_BBPLL_SEED_3 ||
-	    transaction->stage == AD9361_SETUP_TRANSACTION_CLOCK_CHAIN_START ||
-	    (transaction->stage >=
-	     AD9361_SETUP_TRANSACTION_POST_CLOCK_ELNA_2 &&
-	     transaction->stage <=
-	     AD9361_SETUP_TRANSACTION_POST_CLOCK_SYNTH_REF_SELECT))
-		return 1;
-
-	/* One indirect Gm-subtable access per turn. The original sequence is
-	 * start clock; for each descending address write bias/gain/control/commit;
-	 * hold 2 us; clear write; hold 2 us; stop clock. */
-	switch (transaction->stage) {
 	case AD9361_SETUP_TRANSACTION_GM_START:
 		ret = ad9361_spi_write(phy->spi, REG_GM_SUB_TABLE_CONFIG,
 				       START_GM_SUB_TABLE_CLOCK);
