@@ -2027,6 +2027,9 @@ uint32_t ad9361_gain_table_transaction_poll_delay_us(
 	return remaining > UINT32_MAX ? UINT32_MAX : (uint32_t)remaining;
 }
 
+#if defined(BLADERF_NIOS_BUILD)
+__attribute__((optimize("jump-tables")))
+#endif
 int32_t ad9361_gain_table_transaction_poll(
 	struct ad9361_rf_phy *phy,
 	struct ad9361_gain_table_transaction *transaction)
@@ -9226,6 +9229,9 @@ fail:
 	return ret;
 }
 
+#if defined(BLADERF_NIOS_BUILD)
+__attribute__((optimize("jump-tables")))
+#endif
 int32_t ad9361_setup_calibration_transaction_poll(
 		struct ad9361_rf_phy *phy,
 		struct ad9361_setup_calibration_transaction *transaction)
@@ -10146,6 +10152,9 @@ int32_t ad9361_setup_transaction_start(
 	return 0;
 }
 
+#if defined(BLADERF_NIOS_BUILD)
+__attribute__((optimize("jump-tables")))
+#endif
 static int32_t ad9361_setup_post_cp_transaction_poll(
 		struct ad9361_rf_phy *phy,
 		struct ad9361_setup_transaction *transaction)
@@ -10348,6 +10357,9 @@ static int32_t ad9361_setup_post_cp_transaction_poll(
 	}
 }
 
+#if defined(BLADERF_NIOS_BUILD)
+__attribute__((optimize("jump-tables")))
+#endif
 int32_t ad9361_setup_transaction_poll(
 		struct ad9361_rf_phy *phy,
 		struct ad9361_setup_transaction *transaction)
@@ -13496,6 +13508,9 @@ int32_t ad9361_fir_enable_pair_transaction_start(
 		phy, true, rx_enable, true, tx_enable, transaction);
 }
 
+#if defined(BLADERF_NIOS_BUILD)
+__attribute__((optimize("jump-tables")))
+#endif
 int32_t ad9361_fir_enable_transaction_poll(
 	struct ad9361_rf_phy *phy,
 	struct ad9361_fir_enable_transaction *transaction)
