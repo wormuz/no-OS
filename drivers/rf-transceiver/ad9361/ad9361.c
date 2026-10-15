@@ -9206,8 +9206,8 @@ int32_t ad9361_setup_calibration_transaction_start(
 	    transaction->filter_job.tx_bbf_job.wait.active ||
 	    transaction->bbdc_job.wait.active ||
 	    transaction->rfdc_job.wait.active ||
-	    transaction->tx_quad_job.attempt.wait.active ||
-	    transaction->tx_quad_job.phase_search.attempt.wait.active)
+	    transaction->tx_quad_job.job.attempt.wait.active ||
+	    transaction->tx_quad_job.job.phase_search.attempt.wait.active)
 		return -EBUSY;
 	if (ad9361_calibration_state_unknown(phy))
 		return -EIO;
@@ -14339,7 +14339,7 @@ int32_t ad9361_bbpll_set_rate(struct refclk_scale *clk_priv, uint32_t rate,
 	for (;;) {
 		ret = ad9361_bbpll_rate_transaction_poll(
 			transaction.phy, &transaction);
-		ret = ad9361_poll_result_check(phy, ret);
+		ret = ad9361_poll_result_check(transaction.phy, ret);
 		if (ret != 1)
 			return ret;
 		if (!transaction.wait_started)
@@ -15080,7 +15080,7 @@ int32_t ad9361_rfpll_int_set_rate(struct refclk_scale *clk_priv, uint32_t rate,
 	for (;;) {
 		ret = ad9361_rfpll_rate_transaction_poll(
 			transaction.phy, &transaction);
-		ret = ad9361_poll_result_check(phy, ret);
+		ret = ad9361_poll_result_check(transaction.phy, ret);
 		if (ret != 1)
 			return ret;
 		if (!transaction.wait_started || !transaction.wait.active)
