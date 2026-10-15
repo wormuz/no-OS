@@ -1726,8 +1726,8 @@ static int32_t ad9361_wait_status_timeout(struct ad9361_rf_phy *phy,
 	}
 }
 
-static uint64_t ad9361_div_round_up_u64(uint64_t numerator,
-		uint64_t denominator)
+static uint32_t ad9361_div_round_up_u32(uint32_t numerator,
+		uint32_t denominator)
 {
 	return numerator / denominator + (numerator % denominator != 0);
 }
@@ -1764,7 +1764,8 @@ static int32_t ad9361_rfpll_vco_cal_timeout_for_rate(
 {
 	uint32_t ref_clk_hz;
 	uint32_t vco_cal_reg, vco_cal_count;
-	uint64_t n_count, wait2_us, wait_alc_us, count_time_us, total_us;
+	uint32_t n_count, wait2_us, wait_alc_us, count_time_us, total_us;
+	uint32_t count_and_alc_us;
 	int32_t ret;
 
 	if (!phy || !phy->clk_refin || !phy->clk_refin->rate || !timeout_us)
@@ -1778,18 +1779,21 @@ static int32_t ad9361_rfpll_vco_cal_timeout_for_rate(
 		return ret;
 	vco_cal_reg = (uint32_t)ret;
 	vco_cal_count = (vco_cal_reg >> 2) & 0x3;
-	n_count = 1ULL << (7U + vco_cal_count);
+	n_count = 1U << (7U + vco_cal_count);
 
-	wait2_us = ad9361_div_round_up_u64(8000000ULL, ref_clk_hz) +
-		ad9361_div_round_up_u64(18000000ULL, scaled_ref_clk_hz);
-	wait_alc_us = ad9361_div_round_up_u64(40000000ULL,
+	wait2_us = ad9361_div_round_up_u32(8000000U, ref_clk_hz) +
+		ad9361_div_round_up_u32(18000000U, scaled_ref_clk_hz);
+	wait_alc_us = ad9361_div_round_up_u32(40000000U,
 						       scaled_ref_clk_hz);
-	count_time_us = ad9361_div_round_up_u64((12ULL + n_count) *
-						 1000000ULL, scaled_ref_clk_hz);
-	total_us = 2ULL + wait2_us + 9ULL * (count_time_us + wait_alc_us) +
-		120ULL; /* One status-poll interval beyond the UG-570 maximum. */
-	if (total_us > UINT32_MAX)
+	count_time_us = ad9361_div_round_up_u32((12U + n_count) *
+						 1000000U, scaled_ref_clk_hz);
+	count_and_alc_us = count_time_us + wait_alc_us;
+	/* Guard the multiply/add so malformed low reference rates still return
+	 * -ERANGE exactly when the full timeout cannot fit in uint32_t. */
+	if (wait2_us > UINT32_MAX - 122U ||
+	    count_and_alc_us > (UINT32_MAX - wait2_us - 122U) / 9U)
 		return -ERANGE;
+	total_us = 2U + wait2_us + 9U * count_and_alc_us + 120U;
 	*timeout_us = (uint32_t)total_us;
 	return 0;
 }
