@@ -7610,10 +7610,11 @@ out:
 
 /* Validate one requested digital clock path without touching the RFIC. Keep
  * parent-rate propagation identical to clk_set_rate(): each child is rounded
- * against the achievable rate of its parent, not the caller's nominal rate. */
+ * against the achievable rate of its parent, not the caller's nominal rate.
+ * The TX chain begins at ADC_CLK because DAC_CLK is derived from ADC_CLK. */
 static int32_t ad9361_validate_clock_chain_path(struct ad9361_rf_phy *phy,
 		const uint32_t *path_clks, const uint32_t *max_rates, bool tx,
-		uint32_t bbpll_rate, uint32_t *achievable_rates)
+		uint32_t parent_rate, uint32_t *achievable_rates)
 {
 	static const uint8_t rx_clock_ids[] = {
 		ADC_CLK, R2_CLK, R1_CLK, CLKRF_CLK, RX_SAMPL_CLK,
@@ -7621,7 +7622,6 @@ static int32_t ad9361_validate_clock_chain_path(struct ad9361_rf_phy *phy,
 	static const uint8_t tx_clock_ids[] = {
 		DAC_CLK, T2_CLK, T1_CLK, CLKTF_CLK, TX_SAMPL_CLK,
 	};
-	uint32_t parent_rate = bbpll_rate;
 	uint32_t rate;
 	uint32_t rounded_rate;
 	uint32_t i;
@@ -7726,9 +7726,10 @@ static int32_t ad9361_validate_trx_clock_chain(struct ad9361_rf_phy *phy,
 					       bbpll_rate, rx_achievable);
 	if (ret < 0)
 		return ret;
+	/* DAC_CLK is parented to ADC_CLK in the RFIC clock tree, not BBPLL. */
 	ret = ad9361_validate_clock_chain_path(phy, tx_path_clks,
 					       max_tx_stage_rates, true,
-					       bbpll_rate, tx_achievable);
+					       rx_achievable[0], tx_achievable);
 	if (ret < 0)
 		return ret;
 
