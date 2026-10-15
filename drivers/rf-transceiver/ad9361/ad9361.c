@@ -13508,9 +13508,6 @@ int32_t ad9361_fir_enable_pair_transaction_start(
 		phy, true, rx_enable, true, tx_enable, transaction);
 }
 
-#if defined(BLADERF_NIOS_BUILD)
-__attribute__((optimize("jump-tables")))
-#endif
 int32_t ad9361_fir_enable_transaction_poll(
 	struct ad9361_rf_phy *phy,
 	struct ad9361_fir_enable_transaction *transaction)
