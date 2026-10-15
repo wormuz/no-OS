@@ -6681,30 +6681,23 @@ static int32_t ad9361_pp_port_setup(struct ad9361_rf_phy *phy, bool restore_c3)
  * @param ctrl The gain control settings.
  * @return 0 in case of success, negative error code otherwise.
  */
-static int32_t ad9361_gc_setup_step(struct ad9361_rf_phy *phy,
-				    struct gain_control *ctrl,
-				    uint16_t *cursor)
+static int32_t ad9361_gc_setup(struct ad9361_rf_phy *phy,
+			       struct gain_control *ctrl)
 {
 	struct no_os_spi_desc *spi;
 	uint32_t reg, tmp1, tmp2;
 	int32_t ret;
-	uint16_t ordinal = 0;
 
 #define AD9361_GC_TRY(call) do { \
-	if (ordinal++ == *cursor) { \
-		ret = (call); \
-		if (ret < 0) \
-			return ret; \
-		(*cursor)++; \
-		return 1; \
-	} \
-	} while (0)
+	ret = (call); \
+	if (ret < 0) \
+		return ret; \
+} while (0)
 
-	if (!phy || !ctrl || !cursor || !phy->spi || !phy->pdata)
+	if (!phy || !ctrl || !phy->spi || !phy->pdata)
 		return -EINVAL;
 	spi = phy->spi;
-	if (*cursor == 0)
-		dev_dbg(&phy->spi->dev, "%s", __func__);
+	dev_dbg(&phy->spi->dev, "%s", __func__);
 	if (ctrl->lmt_overload_high_thresh < 16U ||
 	    ctrl->lmt_overload_high_thresh > 800U ||
 	    ctrl->lmt_overload_low_thresh < 16U ||
@@ -7053,21 +7046,7 @@ static int32_t ad9361_gc_setup_step(struct ad9361_rf_phy *phy,
 			  POWER_MEAS_IN_STATE_5_MSB, reg >> 3));
 
 #undef AD9361_GC_TRY
-	return ordinal == *cursor ? 0 : -EIO;
-}
-
-/** Synchronous compatibility entry point over the retained GC cursor. */
-static int32_t ad9361_gc_setup(struct ad9361_rf_phy *phy,
-			       struct gain_control *ctrl)
-{
-	uint16_t cursor = 0;
-	int32_t ret;
-
-	do {
-		ret = ad9361_gc_setup_step(phy, ctrl, &cursor);
-	} while (ret == 1);
-
-	return ret;
+	return 0;
 }
 
 /**
@@ -10167,7 +10146,8 @@ int32_t ad9361_setup_transaction_poll(
 		struct ad9361_rf_phy *phy,
 		struct ad9361_setup_transaction *transaction)
 {
-	int32_t ret, post_calibration_cleanup_status = 0;
+	int32_t ret = 0, post_calibration_cleanup_status = 0;
+	uint8_t polled_stage;
 
 	if (!phy || !transaction)
 		return -EINVAL;
@@ -10211,6 +10191,7 @@ int32_t ad9361_setup_transaction_poll(
 	if (ad9361_calibration_state_unknown(phy))
 		return ad9361_setup_transaction_finish(transaction, -EIO);
 
+	polled_stage = transaction->stage;
 	switch (transaction->stage) {
 	case AD9361_SETUP_TRANSACTION_PRE_AUXDAC:
 		ret = ad9361_setup_auxdac_step(phy, &transaction->prefix_cursor);
@@ -10926,19 +10907,14 @@ int32_t ad9361_setup_transaction_poll(
 		transaction->stage = AD9361_SETUP_TRANSACTION_GC_SETUP;
 		return 1;
 	case AD9361_SETUP_TRANSACTION_GC_SETUP:
-		/* Advance one gain-control register operation per poll. The helper
-		 * replays only deterministic arithmetic before the retained cursor. */
-		phy->setup_transaction = NULL;
-		ret = ad9361_gc_setup_step(phy, &phy->pdata->gain_ctrl,
-					   &transaction->gc_cursor);
-		phy->setup_transaction = transaction;
-		if (ret == 1)
-			return 1;
+		/* This bounded register-only setup uses the original ordered SPI
+		 * sequence. The SPI adapter still services cooperative status at each
+		 * completed transfer; calibration waits remain separately polled. */
+		ret = ad9361_gc_setup(phy, &phy->pdata->gain_ctrl);
 		if (ret < 0) {
 			ad9361_mark_calibration_state_unknown(phy);
 			return ad9361_setup_transaction_finish(transaction, ret);
 		}
-		transaction->gc_cursor = 0;
 		transaction->stage = AD9361_SETUP_TRANSACTION_GC_UPDATE;
 		return 1;
 	case AD9361_SETUP_TRANSACTION_GC_UPDATE:
@@ -11021,8 +10997,14 @@ int32_t ad9361_setup_transaction_poll(
 		ret = -EIO;
 		goto gm_failure;
 	}
-	if (ret < 0)
+	if (ret < 0) {
+		/* The pre-clock register prefix has not started the indirect gain
+		 * table engine. Do not issue its GM_ABORT_STOP cleanup on these
+		 * failures; retire through the ordinary setup failure path. */
+		if (polled_stage <= AD9361_SETUP_TRANSACTION_PRE_BBPLL_SEED_3)
+			goto prefix_failure;
 		goto gm_failure;
+	}
 	return 1;
 
 gm_failure:
@@ -11286,7 +11268,6 @@ int32_t ad9361_tx_quad_calibration_transaction_poll(
 	if (transaction->stage == AD9361_TX_QUAD_TRANSACTION_ENSM_ALERT) {
 		phy->tx_quad_transaction = NULL;
 		ret = ad9361_ensm_transition_poll(phy, &transaction->ensm_job);
-		ret = ad9361_poll_result_check(phy, ret);
 		phy->tx_quad_transaction = transaction;
 		ret = ad9361_poll_result_check(phy, ret);
 		if (ret == 1)
@@ -11307,7 +11288,6 @@ int32_t ad9361_tx_quad_calibration_transaction_poll(
 		phy->tx_quad_transaction = NULL;
 		ret = ad9361_tx_quad_calibration_job_poll(phy,
 							 &transaction->job);
-		ret = ad9361_poll_result_check(phy, ret);
 		phy->tx_quad_transaction = transaction;
 		ret = ad9361_poll_result_check(phy, ret);
 		if (ret == 1)
@@ -11323,7 +11303,6 @@ int32_t ad9361_tx_quad_calibration_transaction_poll(
 	if (transaction->stage == AD9361_TX_QUAD_TRANSACTION_ENSM_RESTORE) {
 		phy->tx_quad_transaction = NULL;
 		ret = ad9361_ensm_transition_poll(phy, &transaction->ensm_job);
-		ret = ad9361_poll_result_check(phy, ret);
 		phy->tx_quad_transaction = transaction;
 		ret = ad9361_poll_result_check(phy, ret);
 		if (ret == 1)
@@ -12057,7 +12036,6 @@ int32_t ad9361_rf_bandwidth_filter_transaction_poll(
 
 		phy->rf_bandwidth_filter_transaction = NULL;
 		ret = ad9361_bbf_calibration_poll(phy, job);
-		ret = ad9361_poll_result_check(phy, ret);
 		phy->rf_bandwidth_filter_transaction = transaction;
 		ret = ad9361_poll_result_check(phy, ret);
 		if (ret == 1)
@@ -12350,7 +12328,6 @@ int32_t ad9361_rf_bandwidth_transaction_poll(
 		 * only for this serialized poll call, then restore parent visibility. */
 		phy->rf_bandwidth_transaction = NULL;
 		ret = ad9361_ensm_transition_poll(phy, &transaction->ensm_job);
-		ret = ad9361_poll_result_check(phy, ret);
 		phy->rf_bandwidth_transaction = transaction;
 		ret = ad9361_poll_result_check(phy, ret);
 		if (ret == 1)
@@ -12386,7 +12363,6 @@ int32_t ad9361_rf_bandwidth_transaction_poll(
 		phy->rf_bandwidth_transaction = NULL;
 		ret = ad9361_rf_bandwidth_filter_transaction_poll(
 			phy, &transaction->filter_job);
-		ret = ad9361_poll_result_check(phy, ret);
 		phy->rf_bandwidth_transaction = transaction;
 		ret = ad9361_poll_result_check(phy, ret);
 		if (ret == 1)
@@ -12409,7 +12385,6 @@ int32_t ad9361_rf_bandwidth_transaction_poll(
 		phy->rf_bandwidth_transaction = NULL;
 		ret = ad9361_tx_quad_calibration_job_poll(
 			phy, &transaction->tx_quad_job);
-		ret = ad9361_poll_result_check(phy, ret);
 		phy->rf_bandwidth_transaction = transaction;
 		ret = ad9361_poll_result_check(phy, ret);
 		if (ret == 1)
@@ -13578,7 +13553,6 @@ int32_t ad9361_fir_enable_transaction_poll(
 		phy->fir_enable_transaction = NULL;
 		ret = ad9361_clock_chain_transaction_poll(
 			phy, &transaction->clock_chain_job);
-		ret = ad9361_poll_result_check(phy, ret);
 		phy->fir_enable_transaction = transaction;
 		ret = ad9361_poll_result_check(phy, ret);
 		ad9361_fir_enable_record_cleanup(

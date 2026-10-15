@@ -471,7 +471,7 @@ int32_t ad9361_dig_interface_timing_analysis_with_cleanup(
 	int32_t i, j;
 	uint8_t field[16][16];
 	uint8_t rx;
-	int32_t ret, cleanup_ret, child_cleanup_status;
+	int32_t ret, cleanup_ret = 0, child_cleanup_status;
 	int32_t cleanup_status = 0;
 	enum ad9361_bist_mode old_prbs_mode;
 
@@ -892,7 +892,7 @@ int32_t ad9361_dig_tune_with_cleanup(
 	bool restore = false;
 	bool tx_muted = false;
 	uint32_t tuned_rx_delay, tuned_tx_delay;
-	int32_t ret = 0, cleanup_ret, cleanup_status = 0;
+	int32_t ret = 0, cleanup_ret = 0, cleanup_status = 0;
 	if (cleanup_status_out)
 		*cleanup_status_out = 0;
 

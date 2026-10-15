@@ -1295,8 +1295,10 @@ int32_t axi_dac_init_finish(struct axi_dac *dac)
 
 	/* ad3552r-axi ip is not setting STATUS3 to 1, but is anyway ok */
 	if (reg_data == 0x0 && !dac->bus_type) {
+#ifndef BLADERF_NIOS_BUILD
 		printf("%s: Status errors: %08x\n", dac->name,
 		       (unsigned int)reg_data);
+#endif
 		return -1;
 	}
 
@@ -1313,8 +1315,10 @@ int32_t axi_dac_init_finish(struct axi_dac *dac)
 	if (!dac->clock_hz)
 		return -ERANGE;
 
+#ifndef BLADERF_NIOS_BUILD
 	printf("%s: Successfully initialized (%"PRIu64" Hz)\n",
 	       dac->name, dac->clock_hz);
+#endif
 
 	return 0;
 }

@@ -292,8 +292,10 @@ int32_t axi_adc_delay_set(struct axi_adc *adc,
 		return ret;
 	pcore_version >>= 16;
 	if (pcore_version < 9) {
+#ifndef BLADERF_NIOS_BUILD
 		printf(" pcore_version is : %d\n\r", (int)pcore_version);
 		printf(" DRIVER DOES NOT SUPPORT PCORE VERSIONS OLDER THAN 10 !");
+#endif
 		return -1;
 	} else {
 		for (i = 0; i < no_of_lanes; i++) {
@@ -304,8 +306,10 @@ int32_t axi_adc_delay_set(struct axi_adc *adc,
 			if (ret < 0)
 				return ret;
 			if (rdata != delay) {
+#ifndef BLADERF_NIOS_BUILD
 				printf("adc_delay_1: sel(%2d), rcv(%04x), exp(%04x)\n\r",
 				       (int)i, (int)rdata, (int)delay);
+#endif
 				return -EIO;
 			}
 		}
@@ -361,7 +365,9 @@ int32_t axi_adc_delay_calibrate(struct axi_adc *adc,
 		}
 	}
 	if (start_valid_delay > 31) {
+#ifndef BLADERF_NIOS_BUILD
 		printf("%s FAILED.\n", __func__);
+#endif
 		ret = axi_adc_delay_set(adc, no_of_lanes, 0);
 		if (ret < 0)
 			return ret;
@@ -405,7 +411,9 @@ int32_t axi_adc_delay_calibrate(struct axi_adc *adc,
 
 	delay = (valid_range[max_interval] + invalid_range[max_interval] - 1) / 2;
 
+#ifndef BLADERF_NIOS_BUILD
 	printf("adc_delay: setting zero error delay (%d)\n\r", delay);
+#endif
 	return axi_adc_delay_set(adc, no_of_lanes, delay);
 }
 
@@ -781,7 +789,9 @@ int32_t axi_adc_init_finish(struct axi_adc *adc)
 	if (ret)
 		return ret;
 	if (reg_data == 0x0) {
+#ifndef BLADERF_NIOS_BUILD
 		printf("%s: Status errors\n", adc->name);
+#endif
 		return -1;
 	}
 
@@ -798,8 +808,10 @@ int32_t axi_adc_init_finish(struct axi_adc *adc)
 	if (!adc->clock_hz)
 		return -ERANGE;
 
+#ifndef BLADERF_NIOS_BUILD
 	printf("%s: Successfully initialized (%"PRIu64" Hz)\n",
 	       adc->name, adc->clock_hz);
+#endif
 
 	return 0;
 }
