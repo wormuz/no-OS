@@ -1571,8 +1571,6 @@ int32_t ad9361_status_wait_start(struct ad9361_rf_phy *phy,
 	wait->poll_delay_us = poll_delay_us;
 	wait->start_us = (uint64_t)started.s * 1000000ULL + started.us;
 	wait->poll_not_before_us = wait->start_us;
-	wait->poll_budget = ((uint64_t)timeout_us + poll_delay_us - 1ULL) /
-		poll_delay_us + 1ULL;
 	wait->active = true;
 	phy->status_wait = wait;
 	return 0;
@@ -1614,7 +1612,7 @@ int32_t ad9361_status_wait_poll(struct ad9361_rf_phy *phy,
 		struct ad9361_status_wait *wait)
 {
 	struct no_os_time now;
-	uint64_t now_us, elapsed_us;
+	uint64_t now_us;
 	int32_t ret;
 
 	if (!phy || !phy->spi || !wait)
@@ -1629,7 +1627,7 @@ int32_t ad9361_status_wait_poll(struct ad9361_rf_phy *phy,
 		return wait->terminal_status;
 	}
 	if (!wait->active || !wait->mask || !wait->timeout_us ||
-	    !wait->poll_delay_us || !wait->poll_budget) {
+	    !wait->poll_delay_us) {
 		if (phy->status_wait == wait) {
 			ad9361_mark_calibration_state_unknown(phy);
 			wait->terminal = true;
@@ -1667,27 +1665,16 @@ int32_t ad9361_status_wait_poll(struct ad9361_rf_phy *phy,
 		return ad9361_status_wait_finish(phy, wait, ret);
 	}
 
-	now = no_os_get_time();
-	now_us = (uint64_t)now.s * 1000000ULL + now.us;
-	elapsed_us = now_us - wait->start_us;
 	if (wait->match_value_set ?
 	    ((uint32_t)ret < 16U &&
 	     (wait->accepted_values & (uint16_t)(1U << (uint32_t)ret))) :
 	    ((uint32_t)ret == wait->done_state))
-		/* The status observation is the completion evidence. A cooperative
-		 * worker may resume after the watchdog deadline even though hardware
-		 * already reached the requested state; do not turn that confirmed
-		 * terminal state into a timeout solely because polling was delayed. */
 		return ad9361_status_wait_finish(phy, wait, 0);
-	if (elapsed_us >= wait->timeout_us ||
-	    ++wait->polls >= wait->poll_budget) {
-		/* The requested state is still absent at the watchdog boundary; the
-		 * transition may still be in flight, so do not release RFIC ownership
-		 * as if the device were known idle. */
-		ad9361_mark_calibration_state_unknown(phy);
-		return ad9361_status_wait_finish(phy, wait, -ETIMEDOUT);
-	}
 
+	/* Only the observed state or an observation error can retire this wait.
+	 * Poll spacing limits bus traffic; elapsed time is not an RFIC result. */
+	now = no_os_get_time();
+	now_us = (uint64_t)now.s * 1000000ULL + now.us;
 	wait->poll_not_before_us = now_us + wait->poll_delay_us;
 	return 1;
 }
@@ -1708,13 +1695,8 @@ static int32_t ad9361_wait_status_timeout(struct ad9361_rf_phy *phy,
 
 		ret = ad9361_status_wait_poll(phy, &wait);
 		ret = ad9361_poll_result_check(phy, ret);
-		if (ret != 1) {
-			if (ret == -ETIMEDOUT)
-				dev_err(&phy->spi->dev,
-					"Status TIMEOUT (0x%"PRIX32", 0x%"PRIX32")",
-					reg, mask);
+		if (ret != 1)
 			return ret;
-		}
 
 		now = no_os_get_time();
 		now_us = (uint64_t)now.s * 1000000ULL + now.us;
@@ -4381,7 +4363,6 @@ void ad9361_mark_calibration_state_unknown(struct ad9361_rf_phy *phy)
 
 	if (!phy)
 		return;
-
 	phy->calibration_state_unknown = true;
 	phy->current_rx_lo_freq = 0;
 	phy->current_tx_lo_freq = 0;
@@ -4850,8 +4831,6 @@ int32_t ad9361_calibration_wait_start(struct ad9361_rf_phy *phy,
 	started = no_os_get_time();
 	wait->start_us = (uint64_t)started.s * 1000000ULL + started.us;
 	wait->poll_not_before_us = wait->start_us;
-	wait->poll_budget = ((uint64_t)timeout_us + wait->poll_delay_us - 1ULL) /
-		wait->poll_delay_us + 1ULL;
 	wait->active = true;
 	phy->calibration_wait = wait;
 	return 0;
@@ -4888,7 +4867,7 @@ int32_t ad9361_calibration_wait_poll(struct ad9361_rf_phy *phy,
 		struct ad9361_calibration_wait *wait)
 {
 	struct no_os_time now;
-	uint64_t now_us, elapsed_us;
+	uint64_t now_us;
 	int32_t ret, status_ret;
 	bool done;
 
@@ -4980,24 +4959,10 @@ int32_t ad9361_calibration_wait_poll(struct ad9361_rf_phy *phy,
 
 	now = no_os_get_time();
 	now_us = (uint64_t)now.s * 1000000ULL + now.us;
-	elapsed_us = now_us - wait->start_us;
-	if (elapsed_us < wait->timeout_us && ++wait->polls < wait->poll_budget) {
-		wait->poll_not_before_us = now_us + wait->poll_delay_us;
-		return 1;
-	}
-
-	/* The status bit is authoritative at the deadline, even when the GPIO
-	 * completion edge was missed. */
-	ret = ad9361_spi_readf(phy->spi, REG_CALIBRATION_CTRL, wait->mask);
-	if (ret < 0) {
-		return ad9361_calibration_wait_quarantine(phy, wait, ret);
-	}
-	if (ret == 0)
-		return ad9361_calibration_wait_terminal(phy, wait, 0);
-
-	dev_err(&phy->spi->dev, "Calibration timeout (mask 0x%"PRIX32")",
-		wait->mask);
-	return ad9361_calibration_wait_quarantine(phy, wait, -ETIMEDOUT);
+	/* Retain ownership until the hardware reports completion or observation
+	 * fails. The historical timeout argument does not bound the operation. */
+	wait->poll_not_before_us = now_us + wait->poll_delay_us;
+	return 1;
 }
 
 bool ad9361_calibration_state_unknown(const struct ad9361_rf_phy *phy)
@@ -9942,7 +9907,11 @@ static int32_t ad9361_setup_post_cp_mux_step(
 
 	if (!root || !internal)
 		return -EINVAL;
-	if (!external && !lo_hz)
+	/* The internal RFPLL transaction invalidates current_*_lo_freq until the
+	 * new synthesizer rate is confirmed. After programming starts, validate the
+	 * value captured at cursor 0 instead of rejecting its later polls. */
+	if (!external && !(transaction->prefix_cursor >= 10U ?
+			   transaction->post_cp_mux_rate_hz : lo_hz))
 		return -EIO;
 
 	switch (transaction->prefix_cursor) {
@@ -11200,6 +11169,7 @@ int32_t ad9361_tx_quad_calibration_transaction_start(
 
 	memset(transaction, 0, sizeof(*transaction));
 	transaction->phy = phy;
+	transaction->rx_phase = rx_phase;
 	ret = ad9361_tracking_control(phy, false, false, false);
 	if (ret < 0)
 		return ret;
@@ -11302,6 +11272,22 @@ int32_t ad9361_tx_quad_calibration_transaction_poll(
 	}
 
 	if (transaction->stage == AD9361_TX_QUAD_TRANSACTION_CALIBRATE) {
+		if (!transaction->job.active && !transaction->job.terminal) {
+			/* The TXQ job must be initialized only after ENSM has reached
+			 * ALERT. The parent temporarily yields its owner marker so the
+			 * child can reserve the PHY for its retained phases. */
+			phy->tx_quad_transaction = NULL;
+			ret = ad9361_tx_quad_calibration_job_start(
+				phy, phy->current_rx_bw_Hz, phy->current_tx_bw_Hz,
+				transaction->rx_phase, &transaction->job);
+			phy->tx_quad_transaction = transaction;
+			if (ret < 0) {
+				transaction->status = ret;
+				transaction->stage =
+					AD9361_TX_QUAD_TRANSACTION_RESTORE;
+			}
+			return 1;
+		}
 		/* The nested TXQ job can start another phase-search attempt and can
 		 * perform its cleanup writes. This worker turn is indivisible; permit
 		 * that child while retaining the parent owner again before yielding. */
@@ -11369,6 +11355,7 @@ int32_t ad9361_tx_quad_calibration_transaction_poll(
 	}
 	ret = ad9361_ensm_transition_start(phy, phy->prev_ensm_state, false,
 					   &transaction->ensm_job);
+	phy->tx_quad_transaction = transaction;
 	if (ret < 0) {
 		ad9361_record_first_cleanup_status(
 			&transaction->cleanup_status, ret);
@@ -11590,7 +11577,7 @@ int32_t ad9361_ensure_tx_quad_calib_start(
 
 int32_t ad9361_ensure_tx_quad_calib(struct ad9361_rf_phy *phy)
 {
-	struct ad9361_tx_quad_calibration_transaction transaction;
+	struct ad9361_tx_quad_calibration_transaction transaction = { 0 };
 	int32_t ret;
 
 	ret = ad9361_ensure_tx_quad_calib_start(phy, &transaction);

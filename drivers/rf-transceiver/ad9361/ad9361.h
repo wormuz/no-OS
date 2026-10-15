@@ -3541,6 +3541,9 @@ struct ad9361_rf_phy {
  * bounded status observation and never sleeps. An active context cannot be
  * rebound to another PHY. The caller must retain exclusive ownership of the
  * PHY until poll() returns a terminal result. */
+/* timeout_us is retained for source compatibility and setup bookkeeping.
+ * Neither elapsed time nor poll count terminates a calibration/status wait.
+ * poll_delay_us only spaces observations; hardware status proves completion. */
 struct ad9361_calibration_wait {
 	struct ad9361_rf_phy *phy;
 	uint32_t mask;
@@ -3548,8 +3551,6 @@ struct ad9361_calibration_wait {
 	uint32_t poll_delay_us;
 	uint64_t start_us;
 	uint64_t poll_not_before_us;
-	uint64_t poll_budget;
-	uint64_t polls;
 	bool active;
 	bool terminal;
 	bool use_ctrl_out;
@@ -3559,7 +3560,7 @@ struct ad9361_calibration_wait {
 
 /* Resumable wait for a non-calibration status field (for example the RF
  * synthesizer charge-pump calibration-done bit). Zero-initialize before first
- * start and keep at a stable address. start() records the monotonic deadline;
+ * start and keep at a stable address. start() records the next observation time;
  * poll() performs at most one register observation and never delays. An active
  * context cannot be rebound to another PHY. The caller retains exclusive PHY
  * ownership until terminal. */
@@ -3573,8 +3574,6 @@ struct ad9361_status_wait {
 	uint32_t poll_delay_us;
 	uint64_t start_us;
 	uint64_t poll_not_before_us;
-	uint64_t poll_budget;
-	uint64_t polls;
 	bool active;
 	bool terminal;
 	bool match_value_set;
@@ -3928,6 +3927,7 @@ struct ad9361_tx_quad_calibration_transaction {
 	struct ad9361_ensm_transition_job ensm_job;
 	struct ad9361_tx_quad_calibration_job job;
 	struct ad9361_rf_phy *phy;
+	int32_t rx_phase;
 	uint8_t stage;
 	int32_t status;
 	/* First failed restore/cleanup from a nested calibration child. */
@@ -4436,7 +4436,7 @@ int32_t ad9361_status_wait_start(struct ad9361_rf_phy *phy,
  * not the raw masked register bits. */
 /* Returns 0 when the requested status is observed, 1 while pending, or a
  * terminal negative errno. Does not sleep or mutate the RFIC. Keep `wait`
- * at a stable address until terminal poll; observation failure or timeout
+ * at a stable address until terminal poll; observation failure
  * latches the PHY unknown so callers cannot start another mutation. */
 int32_t ad9361_status_wait_poll(struct ad9361_rf_phy *phy,
 		struct ad9361_status_wait *wait);
