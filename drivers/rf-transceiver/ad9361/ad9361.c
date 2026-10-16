@@ -1365,10 +1365,6 @@ int32_t ad9361_bist_prbs(struct ad9361_rf_phy *phy, enum ad9361_bist_mode mode)
 	int32_t ret;
 	if (!phy || !phy->spi)
 		return -EINVAL;
-	if (ad9361_calibration_state_unknown(phy))
-		return -EIO;
-	if (ad9361_operation_busy(phy))
-		return -EBUSY;
 	dev_dbg(&phy->spi->dev, "%s: mode %d", __func__, mode);
 
 	switch (mode) {
@@ -1384,6 +1380,10 @@ int32_t ad9361_bist_prbs(struct ad9361_rf_phy *phy, enum ad9361_bist_mode mode)
 	default:
 		return -EINVAL;
 	}
+	if (ad9361_calibration_state_unknown(phy))
+		return -EIO;
+	if (ad9361_operation_busy(phy))
+		return -EBUSY;
 
 	ret = ad9361_spi_write(phy->spi, REG_BIST_CONFIG, reg);
 	if (ret < 0) {
@@ -1434,13 +1434,16 @@ int32_t ad9361_bist_tone(struct ad9361_rf_phy *phy,
 	int32_t ret;
 	if (!phy || !phy->spi)
 		return -EINVAL;
+	if (mode != BIST_DISABLE && mode != BIST_INJ_TX &&
+	    mode != BIST_INJ_RX)
+		return -EINVAL;
+	if (level_dB > 18 || (level_dB % 6) != 0 ||
+	    (mask & ~UINT32_C(0x0f)))
+		return -EINVAL;
 	if (ad9361_calibration_state_unknown(phy))
 		return -EIO;
 	if (ad9361_operation_busy(phy))
 		return -EBUSY;
-	if (level_dB > 18 || (level_dB % 6) != 0 ||
-	    (mask & ~UINT32_C(0x0f)))
-		return -EINVAL;
 
 	dev_dbg(&phy->spi->dev, "%s: mode %d", __func__, mode);
 
@@ -4394,7 +4397,7 @@ void ad9361_mark_calibration_state_unknown(struct ad9361_rf_phy *phy)
 	phy->tx1_muted_valid = false;
 	phy->tx2_muted_valid = false;
 	phy->last_tx_quad_cal_phase = 0;
-	phy->current_table = 0;
+	phy->current_table = NO_GAIN_TABLE;
 	phy->prev_ensm_state = ENSM_STATE_INVALID;
 	phy->curr_ensm_state = ENSM_STATE_INVALID;
 	phy->bist_config_valid = false;
@@ -4418,7 +4421,10 @@ void ad9361_mark_calibration_state_unknown(struct ad9361_rf_phy *phy)
 		}
 	}
 	for (i = 0; i < NUM_AD9361_CLKS; i++) {
-		if (phy->clks[i])
+		/* The external BB reference is supplied by the board and is not
+		 * changed by an ambiguous RFIC SPI transaction. Preserve that known
+		 * parent rate while invalidating clocks derived inside the AD9361. */
+		if (i != BB_REFCLK && phy->clks[i])
 			phy->clks[i]->rate = 0;
 	}
 }
@@ -5323,7 +5329,7 @@ int32_t ad9361_tx_quad_calibration_attempt_poll(
 static int32_t __ad9361_tx_quad_calib(struct ad9361_rf_phy *phy, uint32_t phase,
 				      uint32_t rxnco_word, uint32_t decim, uint8_t *res)
 {
-	struct ad9361_tx_quad_calibration_attempt attempt;
+	struct ad9361_tx_quad_calibration_attempt attempt = {0};
 	int32_t ret;
 
 	ret = ad9361_tx_quad_calibration_attempt_start(
@@ -5348,7 +5354,7 @@ static int32_t __ad9361_tx_quad_calib(struct ad9361_rf_phy *phy, uint32_t phase,
 static int32_t ad9361_tx_quad_phase_search(struct ad9361_rf_phy *phy,
 		uint32_t rxnco_word, uint8_t decim)
 {
-	struct ad9361_tx_quad_phase_search search;
+	struct ad9361_tx_quad_phase_search search = {0};
 	int32_t ret;
 
 	dev_dbg(&phy->spi->dev, "%s", __func__);
@@ -6015,7 +6021,7 @@ static int ad9361_tx_quad_calib(struct ad9361_rf_phy *phy,
 				uint32_t restore_bw_rx,
 				uint32_t restore_bw_tx)
 {
-	struct ad9361_tx_quad_calibration_job job;
+	struct ad9361_tx_quad_calibration_job job = {0};
 	int32_t ret;
 
 	ret = ad9361_tx_quad_calibration_job_start_with_restore_bw(
@@ -6500,13 +6506,12 @@ int32_t ad9361_rf_port_setup(struct ad9361_rf_phy *phy, bool is_out,
 
 	if (!phy || !phy->spi || !phy->pdata)
 		return -EINVAL;
+	if (rx_inputs > 11 || txb > 1)
+		return -EINVAL;
 	if (ad9361_calibration_state_unknown(phy))
 		return -EIO;
 	if (ad9361_operation_busy(phy))
 		return -EBUSY;
-
-	if (rx_inputs > 11 || txb > 1)
-		return -EINVAL;
 
 	/* Any failed write below is ambiguous. Do not read old state in advance
 	 * for a rollback that cannot be verified after a transport error. */
@@ -11398,7 +11403,7 @@ int32_t ad9361_do_calib_run_with_cleanup(
 
 	dev_dbg(&phy->spi->dev, "%s: CAL %"PRIu32" ARG %"PRId32, __func__, cal, arg);
 	if (cal == TX_QUAD_CAL) {
-		struct ad9361_tx_quad_calibration_transaction transaction;
+		struct ad9361_tx_quad_calibration_transaction transaction = {0};
 
 		ret = ad9361_tx_quad_calibration_transaction_start(
 			phy, arg, &transaction);
