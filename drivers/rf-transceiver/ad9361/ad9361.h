@@ -3503,9 +3503,15 @@ struct ad9361_rf_phy {
 	bool			rfdc_track_en;
 	bool			bbdc_track_en;
 	bool			quad_track_en;
+	/* RX quadrature tracking enable state, one bit per RX lane. */
+	uint8_t			rxquad_track_mask;
 	/* Cached tracking bits are authoritative only after the full register
 	 * set has been applied successfully. */
 	bool			tracking_config_valid;
+	/* Host correction bypass persists across RF calibration/retune tracking
+	 * restores. A nonzero RX QEC mask intentionally re-enables QEC word
+	 * application for the selected lane(s). */
+	bool			rx_correction_application_bypass;
 	bool			txmon_tdd_en;
 	uint16_t 			auxdac1_value;
 	uint16_t 			auxdac2_value;
@@ -4448,6 +4454,9 @@ int32_t ad9361_clk_mux_set_parent_with_cleanup(
 	int32_t *cleanup_status);
 int32_t ad9361_tracking_control(struct ad9361_rf_phy *phy, bool bbdc_track,
 				bool rfdc_track, bool rxquad_track);
+int32_t ad9361_tracking_control_mask(struct ad9361_rf_phy *phy,
+				     bool bbdc_track, bool rfdc_track,
+				     uint8_t rxquad_track_mask);
 int32_t ad9361_bist_loopback(struct ad9361_rf_phy *phy, int32_t mode);
 int32_t ad9361_get_bist_loopback(struct ad9361_rf_phy *phy, int32_t *mode);
 int32_t ad9361_bist_prbs(struct ad9361_rf_phy *phy, enum ad9361_bist_mode mode);

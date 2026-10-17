@@ -4387,6 +4387,8 @@ void ad9361_mark_calibration_state_unknown(struct ad9361_rf_phy *phy)
 	phy->rfdc_track_en = false;
 	phy->bbdc_track_en = false;
 	phy->quad_track_en = false;
+	phy->rxquad_track_mask = 0;
+	phy->rx_correction_application_bypass = false;
 	phy->tx1_atten_cached_valid = false;
 	phy->tx2_atten_cached_valid = false;
 	phy->tx_mute_restore_valid = false;
@@ -6045,9 +6047,36 @@ static int ad9361_tx_quad_calib(struct ad9361_rf_phy *phy,
 int32_t ad9361_tracking_control(struct ad9361_rf_phy *phy, bool bbdc_track,
 				bool rfdc_track, bool rxquad_track)
 {
+	uint8_t mask = 0;
+
+	if (rxquad_track && phy && phy->pdata) {
+		if (phy->pdata->rx2tx2)
+			mask = ENABLE_TRACKING_MODE_CH1 | ENABLE_TRACKING_MODE_CH2;
+		else
+			mask = (phy->pdata->rx1tx1_mode_use_rx_num == 1) ?
+				ENABLE_TRACKING_MODE_CH1 : ENABLE_TRACKING_MODE_CH2;
+	}
+
+	return ad9361_tracking_control_mask(phy, bbdc_track, rfdc_track,
+					     mask);
+}
+
+int32_t ad9361_tracking_control_mask(struct ad9361_rf_phy *phy,
+				     bool bbdc_track, bool rfdc_track,
+				     uint8_t rxquad_track_mask)
+{
+	static const uint16_t qec_correction_regs[2][4] = {
+		{ REG_RX1_INPUT_A_PHASE_CORR, REG_RX1_INPUT_A_GAIN_CORR,
+		  REG_RX1_INPUT_BC_PHASE_CORR, REG_RX1_INPUT_BC_GAIN_CORR },
+		{ REG_RX2_INPUT_A_PHASE_CORR, REG_RX2_INPUT_A_GAIN_CORR,
+		  REG_RX2_INPUT_BC_PHASE_CORR, REG_RX2_INPUT_BC_GAIN_CORR }
+	};
+	static const uint8_t qec_force_mask[2] = { 0x11, 0x22 };
 	struct no_os_spi_desc *spi;
-	uint32_t qtrack = 0;
+	uint32_t qtrack;
 	int32_t ret;
+	uint8_t force, desired_force;
+	size_t lane, reg;
 
 	if (!phy || !phy->spi || !phy->pdata)
 		return -EINVAL;
@@ -6055,13 +6084,22 @@ int32_t ad9361_tracking_control(struct ad9361_rf_phy *phy, bool bbdc_track,
 		return -EIO;
 	if (ad9361_operation_busy(phy))
 		return -EBUSY;
+	if (rxquad_track_mask & ~(ENABLE_TRACKING_MODE_CH1 |
+				  ENABLE_TRACKING_MODE_CH2))
+		return -EINVAL;
+	if (!phy->pdata->rx2tx2 && rxquad_track_mask &&
+	    rxquad_track_mask != ((phy->pdata->rx1tx1_mode_use_rx_num == 1) ?
+				 ENABLE_TRACKING_MODE_CH1 :
+				 ENABLE_TRACKING_MODE_CH2))
+		return -EINVAL;
 	/* A failure at any register leaves a partially applied configuration.
 	 * Revalidate only after every write succeeds and the values match cache. */
 	phy->tracking_config_valid = false;
 	spi = phy->spi;
 
-	dev_dbg(&spi->dev, "%s : bbdc_track=%d, rfdc_track=%d, rxquad_track=%d",
-		__func__, bbdc_track, rfdc_track, rxquad_track);
+	dev_dbg(&spi->dev,
+		"%s : bbdc_track=%d, rfdc_track=%d, rxquad_track_mask=0x%02x",
+		__func__, bbdc_track, rfdc_track, rxquad_track_mask);
 
 	ret = ad9361_spi_write(spi, REG_CALIBRATION_CONFIG_2,
 			       CALIBRATION_CONFIG2_DFLT | K_EXP_PHASE(0x15));
@@ -6094,25 +6132,60 @@ int32_t ad9361_tracking_control(struct ad9361_rf_phy *phy, bool bbdc_track,
 		return ret;
 	}
 
-	if (rxquad_track) {
-		if (phy->pdata->rx2tx2)
-			qtrack = ENABLE_TRACKING_MODE_CH1 | ENABLE_TRACKING_MODE_CH2;
-		else
-			qtrack = (phy->pdata->rx1tx1_mode_use_rx_num == 1) ?
-				 ENABLE_TRACKING_MODE_CH1 : ENABLE_TRACKING_MODE_CH2;
-	}
+	qtrack = rxquad_track_mask;
 
 	ret = ad9361_spi_write(spi, REG_CALIBRATION_CONFIG_1,
-			       ENABLE_PHASE_CORR | ENABLE_GAIN_CORR |
-			       FREE_RUN_MODE | ENABLE_CORR_WORD_DECIMATION |
-			       qtrack);
+			       ((!phy->rx_correction_application_bypass || qtrack) ?
+				(ENABLE_PHASE_CORR | ENABLE_GAIN_CORR) : 0) |
+			       FREE_RUN_MODE | ENABLE_CORR_WORD_DECIMATION | qtrack);
 	if (ret < 0) {
 		ad9361_mark_calibration_state_unknown(phy);
 		return ret;
 	}
+	if (phy->rx_correction_application_bypass) {
+		/* RF calibration transactions temporarily pass a zero tracking mask
+		 * while preserving phy->rxquad_track_mask. Use the saved desired mask
+		 * so an active lane keeps its adaptive coefficients, while inactive
+		 * lane coefficients cannot survive a retune and leak through the
+		 * shared phase/gain application enables. The AD9361 ignores writes to
+		 * these correction words unless their force bits are asserted. Release
+		 * all QEC force bits, write zero for inactive lanes, then force only
+		 * those zero words; active lanes remain free for the tracking loop. */
+		ret = ad9361_spi_read(spi, REG_FORCE_BITS);
+		if (ret < 0) {
+			ad9361_mark_calibration_state_unknown(phy);
+			return ret;
+		}
+		force = (uint8_t)ret;
+		desired_force = force & (uint8_t)~0x33;
+		ret = ad9361_spi_write(spi, REG_FORCE_BITS, desired_force);
+		if (ret < 0) {
+			ad9361_mark_calibration_state_unknown(phy);
+			return ret;
+		}
+		for (lane = 0; lane < 2; lane++) {
+			if (phy->rxquad_track_mask & (1u << lane))
+				continue;
+			for (reg = 0; reg < NO_OS_ARRAY_SIZE(qec_correction_regs[lane]);
+			     reg++) {
+				ret = ad9361_spi_write(spi,
+						       qec_correction_regs[lane][reg], 0);
+				if (ret < 0) {
+					ad9361_mark_calibration_state_unknown(phy);
+					return ret;
+				}
+			}
+			desired_force |= qec_force_mask[lane];
+		}
+		ret = ad9361_spi_write(spi, REG_FORCE_BITS, desired_force);
+		if (ret < 0) {
+			ad9361_mark_calibration_state_unknown(phy);
+			return ret;
+		}
+	}
 	if (ret == 0 && bbdc_track == phy->bbdc_track_en &&
 	    rfdc_track == phy->rfdc_track_en &&
-	    rxquad_track == phy->quad_track_en)
+	    rxquad_track_mask == phy->rxquad_track_mask)
 		phy->tracking_config_valid = true;
 
 	return ret;
@@ -9035,6 +9108,10 @@ void ad9361_clear_state(struct ad9361_rf_phy *phy)
 	phy->rfdc_track_en = true;
 	phy->bbdc_track_en = true;
 	phy->quad_track_en = true;
+	phy->rxquad_track_mask = phy->pdata->rx2tx2 ?
+		(ENABLE_TRACKING_MODE_CH1 | ENABLE_TRACKING_MODE_CH2) :
+		((phy->pdata->rx1tx1_mode_use_rx_num == 1) ?
+		 ENABLE_TRACKING_MODE_CH1 : ENABLE_TRACKING_MODE_CH2);
 	phy->prev_ensm_state = 0;
 	phy->curr_ensm_state = 0;
 	phy->auto_cal_en = false;
@@ -9309,7 +9386,14 @@ int32_t ad9361_setup_calibration_transaction_poll(
 			return 1;
 		if (ret < 0)
 			goto fail;
+		/* Diagnostic only: skip the startup BB-DC calibration so the
+		 * read-only correction words retain their reset values. This is
+		 * deliberately opt-in; normal builds must run the calibration. */
+#if defined(BLADERF_NIOS_SKIP_BBDC_CAL)
+		transaction->stage = AD9361_SETUP_CAL_RFDC_START;
+#else
 		transaction->stage = AD9361_SETUP_CAL_BBDC_START;
+#endif
 		return 1;
 
 	case AD9361_SETUP_CAL_BBDC_START:
@@ -9390,9 +9474,9 @@ int32_t ad9361_setup_calibration_transaction_poll(
 
 	case AD9361_SETUP_CAL_TRACKING:
 		phy->setup_calibration_transaction = NULL;
-		ret = ad9361_tracking_control(phy, phy->bbdc_track_en,
-					      phy->rfdc_track_en,
-					      phy->quad_track_en);
+		ret = ad9361_tracking_control_mask(phy, phy->bbdc_track_en,
+					            phy->rfdc_track_en,
+					            phy->rxquad_track_mask);
 		phy->setup_calibration_transaction = transaction;
 		if (ret < 0) {
 			ad9361_record_first_cleanup_status(
@@ -11343,8 +11427,9 @@ int32_t ad9361_tx_quad_calibration_transaction_poll(
 	}
 
 	phy->tx_quad_transaction = NULL;
-	ret = ad9361_tracking_control(phy, phy->bbdc_track_en,
-				      phy->rfdc_track_en, phy->quad_track_en);
+	ret = ad9361_tracking_control_mask(phy, phy->bbdc_track_en,
+				           phy->rfdc_track_en,
+				           phy->rxquad_track_mask);
 	if (ret < 0) {
 		ad9361_record_first_cleanup_status(
 			&transaction->cleanup_status, ret);
@@ -11455,8 +11540,9 @@ int32_t ad9361_do_calib_run_with_cleanup(
 		return ret < 0 ? ret : -EIO;
 	}
 
-	ret2 = ad9361_tracking_control(phy, phy->bbdc_track_en,
-				       phy->rfdc_track_en, phy->quad_track_en);
+	ret2 = ad9361_tracking_control_mask(phy, phy->bbdc_track_en,
+				            phy->rfdc_track_en,
+				            phy->rxquad_track_mask);
 	if (ret2 < 0) {
 		/* A partial tracking restore poisons the PHY. Keep ENSM untouched
 		 * after that point; its state cannot be restored safely. */
@@ -11647,9 +11733,9 @@ static int32_t ad9361_rfdc_calibration_start_timeout(
 	job->timeout_us = timeout_us;
 	ret = ad9361_tracking_control(phy, false, false, false);
 	if (ret < 0) {
-		tracking_restore_status = ad9361_tracking_control(
+		tracking_restore_status = ad9361_tracking_control_mask(
 			phy, phy->bbdc_track_en, phy->rfdc_track_en,
-			phy->quad_track_en);
+			phy->rxquad_track_mask);
 		if (tracking_restore_status < 0)
 			dev_err(&phy->spi->dev,
 				"Unable to restore tracking after RFDC setup failure (%"PRId32")",
@@ -11662,9 +11748,9 @@ static int32_t ad9361_rfdc_calibration_start_timeout(
 	ret = ad9361_ensm_transition_start(phy, ENSM_STATE_ALERT, true,
 					   &job->ensm_job);
 	if (ret < 0) {
-		tracking_restore_status = ad9361_tracking_control(
+		tracking_restore_status = ad9361_tracking_control_mask(
 			phy, phy->bbdc_track_en, phy->rfdc_track_en,
-			phy->quad_track_en);
+			phy->rxquad_track_mask);
 		if (tracking_restore_status < 0)
 			ad9361_mark_calibration_state_unknown(phy);
 		return ret;
@@ -11797,9 +11883,9 @@ int32_t ad9361_rfdc_calibration_poll(struct ad9361_rf_phy *phy,
 			return ad9361_rfdc_job_finish(phy, job,
 				job->status < 0 ? job->status : -EIO);
 		phy->rfdc_transaction = NULL;
-		ret = ad9361_tracking_control(phy, phy->bbdc_track_en,
-					      phy->rfdc_track_en,
-					      phy->quad_track_en);
+		ret = ad9361_tracking_control_mask(phy, phy->bbdc_track_en,
+					            phy->rfdc_track_en,
+					            phy->rxquad_track_mask);
 		if (ret < 0) {
 			job->cleanup_status = ret;
 			dev_err(&phy->spi->dev,
@@ -12458,9 +12544,9 @@ int32_t ad9361_rf_bandwidth_transaction_poll(
 		/* Restore tracking once, then retain ENSM restoration as another child
 		 * instead of performing its status wait inside this worker call. */
 		phy->rf_bandwidth_transaction = NULL;
-		tracking_ret = ad9361_tracking_control(phy, phy->bbdc_track_en,
-						       phy->rfdc_track_en,
-						       phy->quad_track_en);
+		tracking_ret = ad9361_tracking_control_mask(phy, phy->bbdc_track_en,
+					            phy->rfdc_track_en,
+					            phy->rxquad_track_mask);
 		if (tracking_ret < 0) {
 			transaction->tracking_restore_status = tracking_ret;
 			ad9361_record_first_cleanup_status(

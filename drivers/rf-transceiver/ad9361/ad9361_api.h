@@ -551,6 +551,23 @@ int32_t ad9361_set_rx_quad_track_en_dis(struct ad9361_rf_phy *phy,
  * update left the hardware state unknown; output is unchanged on error. */
 int32_t ad9361_get_rx_quad_track_en_dis(struct ad9361_rf_phy *phy,
 					uint8_t *en_dis);
+/* Set the RX QEC tracking enable mask: bit 0 = RX1, bit 1 = RX2. */
+int32_t ad9361_set_rx_quad_track_mask(struct ad9361_rf_phy *phy,
+				      uint8_t mask);
+/* Get the cached RX1/RX2 QEC tracking enable mask. */
+int32_t ad9361_get_rx_quad_track_mask(struct ad9361_rf_phy *phy,
+				      uint8_t *mask);
+int32_t ad9361_set_rx_tracking_config(struct ad9361_rf_phy *phy,
+				      uint8_t bbdc, uint8_t rfdc,
+				      uint8_t qec_mask);
+int32_t ad9361_get_rx_tracking_config(struct ad9361_rf_phy *phy,
+				      uint8_t *bbdc, uint8_t *rfdc,
+				      uint8_t *qec_mask);
+/* Preserve the requested QEC word-application bypass across tracking and
+ * RF-calibration restore paths. A nonzero QEC tracking mask enables QEC
+ * application for the selected lane(s) while this bypass is active. */
+int32_t ad9361_set_rx_correction_application_bypass(
+				      struct ad9361_rf_phy *phy, bool bypass);
 /* Set the RX RF input port. */
 int32_t ad9361_set_rx_rf_port_input(struct ad9361_rf_phy *phy, uint32_t mode);
 /* Get the selected RX RF input port. Returns -EIO if a partial RF-port write

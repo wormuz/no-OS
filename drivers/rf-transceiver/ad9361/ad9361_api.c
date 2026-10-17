@@ -638,6 +638,10 @@ int32_t ad9361_init_transaction_start(
 	phy->rfdc_track_en = true;
 	phy->bbdc_track_en = true;
 	phy->quad_track_en = true;
+	phy->rxquad_track_mask = phy->pdata->rx2tx2 ?
+		(ENABLE_TRACKING_MODE_CH1 | ENABLE_TRACKING_MODE_CH2) :
+		((phy->pdata->rx1tx1_mode_use_rx_num == 1) ?
+		 ENABLE_TRACKING_MODE_CH1 : ENABLE_TRACKING_MODE_CH2);
 
 	phy->bist_loopback_mode = 0;
 	phy->bist_loopback_valid = true;
@@ -2275,8 +2279,9 @@ int32_t ad9361_set_rx_rfdc_track_en_dis(struct ad9361_rf_phy *phy,
 	 * value matches the cache. A previous multi-register SPI write may have
 	 * failed partway through, leaving hardware different from that cache. */
 	phy->rfdc_track_en = en_dis;
-	ret = ad9361_tracking_control(phy, phy->bbdc_track_en,
-				      phy->rfdc_track_en, phy->quad_track_en);
+	ret = ad9361_tracking_control_mask(phy, phy->bbdc_track_en,
+				           phy->rfdc_track_en,
+				           phy->rxquad_track_mask);
 	if (ret < 0) {
 		phy->rfdc_track_en = old_en;
 		/* tracking_control() poisons PHY state on partial SPI failure.
@@ -2334,8 +2339,9 @@ int32_t ad9361_set_rx_bbdc_track_en_dis(struct ad9361_rf_phy *phy,
 	/* Reapply all tracking registers: a prior partial SPI failure can leave
 	 * hardware inconsistent with the cached enable bits. */
 	phy->bbdc_track_en = en_dis;
-	ret = ad9361_tracking_control(phy, phy->bbdc_track_en,
-				      phy->rfdc_track_en, phy->quad_track_en);
+	ret = ad9361_tracking_control_mask(phy, phy->bbdc_track_en,
+				           phy->rfdc_track_en,
+				           phy->rxquad_track_mask);
 	if (ret < 0) {
 		phy->bbdc_track_en = old_en;
 		/* tracking_control() poisons PHY state on partial SPI failure.
@@ -2376,8 +2382,7 @@ int32_t ad9361_get_rx_bbdc_track_en_dis(struct ad9361_rf_phy *phy,
 int32_t ad9361_set_rx_quad_track_en_dis(struct ad9361_rf_phy *phy,
 					uint8_t en_dis)
 {
-	int32_t ret;
-	uint8_t old_en;
+	uint8_t mask;
 
 	if (!phy || !phy->spi || !phy->pdata)
 		return -EINVAL;
@@ -2385,23 +2390,13 @@ int32_t ad9361_set_rx_quad_track_en_dis(struct ad9361_rf_phy *phy,
 		return -EIO;
 	if (ad9361_operation_busy(phy))
 		return -EBUSY;
-	old_en = phy->quad_track_en;
-
 	if (en_dis > 1)
 		return -EINVAL;
-
-	/* Reapply all tracking registers: a prior partial SPI failure can leave
-	 * hardware inconsistent with the cached enable bits. */
-	phy->quad_track_en = en_dis;
-	ret = ad9361_tracking_control(phy, phy->bbdc_track_en,
-				      phy->rfdc_track_en, phy->quad_track_en);
-	if (ret < 0) {
-		phy->quad_track_en = old_en;
-		/* tracking_control() poisons PHY state on partial SPI failure.
-		 * Do not issue a speculative rollback through unknown hardware. */
-	}
-
-	return ret;
+	mask = en_dis && phy->pdata->rx2tx2 ?
+		(ENABLE_TRACKING_MODE_CH1 | ENABLE_TRACKING_MODE_CH2) :
+		(en_dis ? ((phy->pdata->rx1tx1_mode_use_rx_num == 1) ?
+		 ENABLE_TRACKING_MODE_CH1 : ENABLE_TRACKING_MODE_CH2) : 0);
+	return ad9361_set_rx_quad_track_mask(phy, mask);
 }
 
 /**
@@ -2420,6 +2415,110 @@ int32_t ad9361_get_rx_quad_track_en_dis(struct ad9361_rf_phy *phy,
 
 	*en_dis = phy->quad_track_en;
 
+	return 0;
+}
+
+int32_t ad9361_set_rx_quad_track_mask(struct ad9361_rf_phy *phy,
+				      uint8_t mask)
+{
+	int32_t ret;
+	uint8_t old_mask;
+	uint8_t valid_mask;
+
+	if (!phy || !phy->spi || !phy->pdata)
+		return -EINVAL;
+	if (ad9361_calibration_state_unknown(phy))
+		return -EIO;
+	if (ad9361_operation_busy(phy))
+		return -EBUSY;
+	valid_mask = phy->pdata->rx2tx2 ?
+		(ENABLE_TRACKING_MODE_CH1 | ENABLE_TRACKING_MODE_CH2) :
+		((phy->pdata->rx1tx1_mode_use_rx_num == 1) ?
+		 ENABLE_TRACKING_MODE_CH1 : ENABLE_TRACKING_MODE_CH2);
+	if (mask & ~valid_mask)
+		return -EINVAL;
+
+	old_mask = phy->rxquad_track_mask;
+	phy->rxquad_track_mask = mask;
+	phy->quad_track_en = mask != 0;
+	ret = ad9361_tracking_control_mask(phy, phy->bbdc_track_en,
+					   phy->rfdc_track_en, mask);
+	if (ret < 0) {
+		phy->rxquad_track_mask = old_mask;
+		phy->quad_track_en = old_mask != 0;
+	}
+	return ret;
+}
+
+int32_t ad9361_get_rx_quad_track_mask(struct ad9361_rf_phy *phy,
+				      uint8_t *mask)
+{
+	if (!phy || !mask)
+		return -EINVAL;
+	if (!phy->tracking_config_valid)
+		return -EIO;
+	*mask = phy->rxquad_track_mask;
+	return 0;
+}
+
+int32_t ad9361_set_rx_tracking_config(struct ad9361_rf_phy *phy,
+				      uint8_t bbdc, uint8_t rfdc,
+				      uint8_t qec_mask)
+{
+	int32_t ret;
+	bool old_bbdc, old_rfdc, old_quad;
+	uint8_t old_mask;
+
+	if (!phy || !phy->spi || !phy->pdata || bbdc > 1 || rfdc > 1)
+		return -EINVAL;
+	if (ad9361_calibration_state_unknown(phy))
+		return -EIO;
+	if (ad9361_operation_busy(phy))
+		return -EBUSY;
+
+	old_bbdc = phy->bbdc_track_en;
+	old_rfdc = phy->rfdc_track_en;
+	old_quad = phy->quad_track_en;
+	old_mask = phy->rxquad_track_mask;
+	phy->bbdc_track_en = bbdc;
+	phy->rfdc_track_en = rfdc;
+	phy->rxquad_track_mask = qec_mask;
+	phy->quad_track_en = qec_mask != 0;
+	ret = ad9361_tracking_control_mask(phy, bbdc, rfdc, qec_mask);
+	if (ret < 0) {
+		phy->bbdc_track_en = old_bbdc;
+		phy->rfdc_track_en = old_rfdc;
+		phy->quad_track_en = old_quad;
+		phy->rxquad_track_mask = old_mask;
+	}
+	return ret;
+}
+
+int32_t ad9361_get_rx_tracking_config(struct ad9361_rf_phy *phy,
+				      uint8_t *bbdc, uint8_t *rfdc,
+				      uint8_t *qec_mask)
+{
+	if (!phy || !bbdc || !rfdc || !qec_mask)
+		return -EINVAL;
+	if (!phy->tracking_config_valid)
+		return -EIO;
+	*bbdc = phy->bbdc_track_en;
+	*rfdc = phy->rfdc_track_en;
+	*qec_mask = phy->rxquad_track_mask;
+	return 0;
+}
+
+int32_t ad9361_set_rx_correction_application_bypass(
+				      struct ad9361_rf_phy *phy, bool bypass)
+{
+	if (!phy || !phy->spi || !phy->pdata)
+		return -EINVAL;
+	if (ad9361_calibration_state_unknown(phy))
+		return -EIO;
+	if (ad9361_operation_busy(phy))
+		return -EBUSY;
+
+	phy->rx_correction_application_bypass = bypass;
 	return 0;
 }
 
