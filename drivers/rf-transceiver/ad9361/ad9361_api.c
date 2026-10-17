@@ -2060,6 +2060,28 @@ int32_t ad9361_set_rx_fir_config(struct ad9361_rf_phy *phy,
 	return ad9361_set_rx_fir_config_with_cleanup(phy, fir_cfg, NULL);
 }
 
+int32_t ad9361_set_rx_fir_config_transaction_start(
+		struct ad9361_rf_phy *phy, const AD9361_RXFIRConfig *fir_cfg,
+		struct ad9361_fir_load_transaction *transaction)
+{
+	uint8_t old_rx_fir_dec;
+	int32_t ret;
+
+	if (!phy || !phy->spi || !fir_cfg || !transaction)
+		return -EINVAL;
+	old_rx_fir_dec = phy->rx_fir_dec;
+	phy->rx_fir_dec = fir_cfg->rx_dec;
+	ret = ad9361_fir_load_transaction_start(
+		phy, (enum fir_dest)(fir_cfg->rx | FIR_IS_RX), fir_cfg->rx_gain,
+		fir_cfg->rx_coef_size, (short *)fir_cfg->rx_coef, transaction);
+	if (ret < 0) {
+		phy->rx_fir_dec = old_rx_fir_dec;
+		return ret;
+	}
+	transaction->saved_fir_dec = old_rx_fir_dec;
+	return 0;
+}
+
 /**
  * Get the RX FIR filter configuration.
  * @param phy The AD9361 current state structure.
@@ -2904,6 +2926,29 @@ int32_t ad9361_set_tx_fir_config(struct ad9361_rf_phy *phy,
 				 AD9361_TXFIRConfig fir_cfg)
 {
 	return ad9361_set_tx_fir_config_with_cleanup(phy, fir_cfg, NULL);
+}
+
+int32_t ad9361_set_tx_fir_config_transaction_start(
+		struct ad9361_rf_phy *phy, const AD9361_TXFIRConfig *fir_cfg,
+		struct ad9361_fir_load_transaction *transaction)
+{
+	uint8_t old_tx_fir_int;
+	int32_t ret;
+
+	if (!phy || !phy->spi || !fir_cfg || !transaction)
+		return -EINVAL;
+	old_tx_fir_int = phy->tx_fir_int;
+	phy->tx_fir_int = fir_cfg->tx_int;
+	ad9361_invalidate_tx_quad_calib(phy);
+	ret = ad9361_fir_load_transaction_start(
+		phy, (enum fir_dest)fir_cfg->tx, fir_cfg->tx_gain,
+		fir_cfg->tx_coef_size, (short *)fir_cfg->tx_coef, transaction);
+	if (ret < 0) {
+		phy->tx_fir_int = old_tx_fir_int;
+		return ret;
+	}
+	transaction->saved_fir_int = old_tx_fir_int;
+	return 0;
 }
 
 /**

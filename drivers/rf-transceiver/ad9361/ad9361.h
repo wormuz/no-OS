@@ -3351,6 +3351,7 @@ struct ad9361_rf_bandwidth_filter_transaction;
 struct ad9361_rfdc_calibration_job;
 struct ad9361_sample_rate_transaction;
 struct ad9361_fir_enable_transaction;
+struct ad9361_fir_load_transaction;
 struct ad9361_tx_quad_calibration_transaction;
 struct ad9361_clock_chain_transaction;
 struct ad9361_setup_calibration_transaction;
@@ -3412,6 +3413,8 @@ struct ad9361_rf_phy {
 	/* Cooperative FIR validation retains clock-chain and RF-bandwidth/TXQ
 	 * children across NIOS worker turns. */
 	struct ad9361_fir_enable_transaction *fir_enable_transaction;
+	/* Retained coefficient loader used by cooperative NIOS INIT. */
+	struct ad9361_fir_load_transaction *fir_load_transaction;
 	struct ad9361_tx_quad_calibration_transaction *tx_quad_transaction;
 	struct ad9361_clock_chain_transaction *clock_chain_transaction;
 	struct ad9361_setup_calibration_transaction *setup_calibration_transaction;
@@ -3605,6 +3608,54 @@ struct ad9361_ensm_transition_job {
 #define AD9361_ENSM_TRANSITION_WRITE_STATE 5u
 #define AD9361_ENSM_TRANSITION_PINCTRL     6u
 #define AD9361_ENSM_TRANSITION_WAIT_TARGET 7u
+
+/* Cooperative FIR coefficient load. Each poll performs at most one
+ * coefficient-register operation (or one ENSM transition poll), and the
+ * ENSM waits have no deadline. Keep the context stable through terminal
+ * poll; the coefficient array must remain valid for that interval. */
+struct ad9361_fir_load_transaction {
+	struct ad9361_ensm_transition_job ensm_job;
+	struct ad9361_rf_phy *phy;
+	int16_t *coef;
+	uint32_t ntaps;
+	uint32_t tap;
+	uint32_t fir_conf;
+	uint32_t fir_enable_mask;
+	uint32_t fir_enable;
+	uint16_t reg_offset;
+	int32_t gain_dB;
+	int32_t status;
+	int32_t cleanup_status;
+	int32_t terminal_status;
+	uint8_t dest;
+	uint8_t stage;
+	uint8_t saved_fir_dec;
+	uint8_t saved_fir_int;
+	bool is_rx;
+	bool active;
+	bool terminal;
+	bool fir_enable_saved;
+	bool fir_clock_started;
+	bool ensm_forced;
+	bool restore_started;
+};
+
+#define AD9361_FIR_LOAD_ENSM_FORCE       0u
+#define AD9361_FIR_LOAD_SETUP_RX_GAIN    1u
+#define AD9361_FIR_LOAD_READ_ENABLE      2u
+#define AD9361_FIR_LOAD_WRITE_ENABLE     3u
+#define AD9361_FIR_LOAD_WRITE_CONF      4u
+#define AD9361_FIR_LOAD_COEF_ADDR       5u
+#define AD9361_FIR_LOAD_COEF_LOW        6u
+#define AD9361_FIR_LOAD_COEF_HIGH       7u
+#define AD9361_FIR_LOAD_COEF_COMMIT     8u
+#define AD9361_FIR_LOAD_COEF_READ_1     9u
+#define AD9361_FIR_LOAD_COEF_READ_2     10u
+#define AD9361_FIR_LOAD_STOP_CONF       11u
+#define AD9361_FIR_LOAD_CLEAR_CLOCK     12u
+#define AD9361_FIR_LOAD_RESTORE_ENABLE  13u
+#define AD9361_FIR_LOAD_ENSM_RESTORE    14u
+#define AD9361_FIR_LOAD_FINISH          15u
 
 /* Retained BBPLL rate change. Each poll writes at most one setup register;
  * after the ordered programming sequence it performs one BBPLL-lock status
@@ -4323,6 +4374,13 @@ int32_t ad9361_load_fir_filter_coef(struct ad9361_rf_phy *phy,
 int32_t ad9361_load_fir_filter_coef_with_cleanup(
 		struct ad9361_rf_phy *phy, enum fir_dest dest, int32_t gain_dB,
 		uint32_t ntaps, short *coef, int32_t *cleanup_status);
+int32_t ad9361_fir_load_transaction_start(
+		struct ad9361_rf_phy *phy, enum fir_dest dest, int32_t gain_dB,
+		uint32_t ntaps, short *coef,
+		struct ad9361_fir_load_transaction *transaction);
+int32_t ad9361_fir_load_transaction_poll(
+		struct ad9361_rf_phy *phy,
+		struct ad9361_fir_load_transaction *transaction);
 int32_t ad9361_parse_fir(struct ad9361_rf_phy *phy, char *data,
 		 uint32_t size);
 int32_t ad9361_parse_fir_with_cleanup(struct ad9361_rf_phy *phy,

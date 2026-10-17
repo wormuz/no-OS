@@ -5002,6 +5002,7 @@ bool ad9361_operation_busy(const struct ad9361_rf_phy *phy)
 		       phy->rf_bandwidth_filter_transaction != NULL ||
 		       phy->sample_rate_transaction != NULL ||
 		       phy->fir_enable_transaction != NULL ||
+		       phy->fir_load_transaction != NULL ||
 		       phy->tx_quad_transaction != NULL ||
 		       phy->setup_calibration_transaction != NULL ||
 		       phy->setup_transaction != NULL);
@@ -12663,6 +12664,346 @@ static int32_t ad9361_verify_fir_filter_coef(struct ad9361_rf_phy *phy,
 
 	return ret;
 #endif
+}
+
+static int32_t ad9361_fir_load_transaction_finish(
+		struct ad9361_fir_load_transaction *transaction, int32_t status)
+{
+	struct ad9361_rf_phy *phy = transaction->phy;
+	uint8_t const selected_mask = transaction->dest & 0x03u;
+
+	if (transaction->cleanup_status < 0 && status >= 0)
+		status = transaction->cleanup_status;
+	if (status >= 0) {
+		if (transaction->is_rx) {
+			phy->rx_fir_ntaps = transaction->ntaps;
+			phy->rx_fir_coefficients_valid_mask |= selected_mask;
+		} else {
+			phy->tx_fir_ntaps = transaction->ntaps;
+			phy->tx_fir_coefficients_valid_mask |= selected_mask;
+		}
+	} else {
+		if (transaction->is_rx) {
+			phy->rx_fir_dec = transaction->saved_fir_dec;
+			phy->rx_fir_coefficients_valid_mask = 0;
+		} else {
+			phy->tx_fir_int = transaction->saved_fir_int;
+			phy->tx_fir_coefficients_valid_mask = 0;
+		}
+	}
+	transaction->status = status;
+	transaction->active = false;
+	transaction->terminal = true;
+	transaction->terminal_status = status;
+	if (phy->fir_load_transaction == transaction)
+		phy->fir_load_transaction = NULL;
+	return status;
+}
+
+int32_t ad9361_fir_load_transaction_start(
+		struct ad9361_rf_phy *phy, enum fir_dest dest, int32_t gain_dB,
+		uint32_t ntaps, short *coef,
+		struct ad9361_fir_load_transaction *transaction)
+{
+	uint8_t const selected_mask = (uint8_t)dest & 0x03u;
+	int32_t ret;
+
+	if (!transaction)
+		return -EINVAL;
+	if (transaction->active || transaction->ensm_job.active ||
+	    transaction->ensm_job.wait.active)
+		return -EBUSY;
+	if (!phy || !phy->spi)
+		return -EINVAL;
+	if (ad9361_calibration_state_unknown(phy))
+		return -EIO;
+	if (ad9361_operation_busy(phy))
+		return -EBUSY;
+	if (selected_mask == 0 ||
+	    (dest != FIR_TX1 && dest != FIR_TX2 && dest != FIR_TX1_TX2 &&
+	     dest != FIR_RX1 && dest != FIR_RX2 && dest != FIR_RX1_RX2))
+		return -EINVAL;
+	if (!coef || !ntaps || ntaps > 128 || ntaps % 16)
+		return -EINVAL;
+
+	memset(transaction, 0, sizeof(*transaction));
+	transaction->phy = phy;
+	transaction->dest = (uint8_t)dest;
+	transaction->gain_dB = gain_dB;
+	transaction->ntaps = ntaps;
+	transaction->coef = (int16_t *)coef;
+	transaction->is_rx = (dest & FIR_IS_RX) != 0;
+	transaction->saved_fir_dec = phy->rx_fir_dec;
+	transaction->saved_fir_int = phy->tx_fir_int;
+	transaction->reg_offset = transaction->is_rx
+		? REG_RX_FILTER_COEF_ADDR - REG_TX_FILTER_COEF_ADDR : 0;
+	transaction->stage = AD9361_FIR_LOAD_ENSM_FORCE;
+	transaction->active = true;
+	phy->fir_config_valid = false;
+
+	ret = ad9361_ensm_transition_start(phy, ENSM_STATE_ALERT, true,
+					   &transaction->ensm_job);
+	if (ret < 0) {
+		transaction->active = false;
+		return ret;
+	}
+	phy->fir_load_transaction = transaction;
+	return 0;
+}
+
+static int32_t ad9361_fir_load_transaction_begin_restore(
+		struct ad9361_fir_load_transaction *transaction)
+{
+	struct ad9361_rf_phy *phy = transaction->phy;
+	int32_t ret;
+
+	if (ad9361_calibration_state_unknown(phy))
+		return ad9361_fir_load_transaction_finish(transaction,
+			transaction->status);
+	transaction->stage = AD9361_FIR_LOAD_ENSM_RESTORE;
+	phy->fir_load_transaction = NULL;
+	ret = ad9361_ensm_transition_start(phy, phy->prev_ensm_state, false,
+					   &transaction->ensm_job);
+	phy->fir_load_transaction = transaction;
+	if (ret < 0) {
+		if (transaction->cleanup_status == 0)
+			transaction->cleanup_status = ret;
+		return ad9361_fir_load_transaction_finish(transaction,
+			transaction->status);
+	}
+	transaction->restore_started = true;
+	return 1;
+}
+
+int32_t ad9361_fir_load_transaction_poll(
+		struct ad9361_rf_phy *phy,
+		struct ad9361_fir_load_transaction *transaction)
+{
+	uint16_t conf_reg, addr_reg;
+	int32_t ret;
+
+	if (!phy || !transaction)
+		return -EINVAL;
+	conf_reg = REG_TX_FILTER_CONF + transaction->reg_offset;
+	addr_reg = REG_TX_FILTER_COEF_ADDR + transaction->reg_offset;
+	if (transaction->terminal) {
+		if (transaction->phy != phy)
+			return -EINVAL;
+		if (transaction->active || phy->fir_load_transaction == transaction ||
+		    transaction->ensm_job.active || transaction->ensm_job.wait.active ||
+		    phy->ensm_transition_job == &transaction->ensm_job) {
+			ad9361_mark_calibration_state_unknown(phy);
+			return -EIO;
+		}
+		return transaction->terminal_status;
+	}
+	if (!transaction->active || transaction->phy != phy ||
+	    phy->fir_load_transaction != transaction) {
+		ad9361_mark_calibration_state_unknown(phy);
+		return ad9361_fir_load_transaction_finish(transaction, -EIO);
+	}
+	if (ad9361_calibration_state_unknown(phy)) {
+		transaction->status = transaction->status < 0
+			? transaction->status : -EIO;
+		return ad9361_fir_load_transaction_finish(transaction,
+			transaction->status);
+	}
+
+	switch (transaction->stage) {
+	case AD9361_FIR_LOAD_ENSM_FORCE:
+		ret = ad9361_ensm_transition_poll(phy, &transaction->ensm_job);
+		if (ret == 1)
+			return 1;
+		if (ret < 0) {
+			transaction->status = ret;
+			transaction->cleanup_status = -EIO;
+			return ad9361_fir_load_transaction_finish(transaction, ret);
+		}
+		transaction->ensm_forced = true;
+		transaction->stage = transaction->is_rx
+			? AD9361_FIR_LOAD_SETUP_RX_GAIN
+			: AD9361_FIR_LOAD_READ_ENABLE;
+		return 1;
+	case AD9361_FIR_LOAD_SETUP_RX_GAIN:
+		ret = ad9361_spi_write(phy->spi, REG_RX_FILTER_GAIN,
+				       (3 - (transaction->gain_dB + 12) / 6) & 0x3);
+		if (ret < 0) {
+			ad9361_mark_calibration_state_unknown(phy);
+			transaction->status = ret;
+			return ad9361_fir_load_transaction_finish(transaction, ret);
+		}
+		transaction->stage = AD9361_FIR_LOAD_READ_ENABLE;
+		return 1;
+	case AD9361_FIR_LOAD_READ_ENABLE:
+		transaction->fir_enable_mask = transaction->is_rx
+			? RX_FIR_ENABLE_DECIMATION(~0) :
+			  TX_FIR_ENABLE_INTERPOLATION(~0);
+		ret = ad9361_spi_readf(phy->spi, transaction->is_rx
+			? REG_RX_ENABLE_FILTER_CTRL : REG_TX_ENABLE_FILTER_CTRL,
+			transaction->fir_enable_mask);
+		if (ret < 0) {
+			transaction->status = ret;
+			goto restore;
+		}
+		transaction->fir_enable = (uint32_t)ret;
+		transaction->fir_enable_saved = true;
+		transaction->stage = AD9361_FIR_LOAD_WRITE_ENABLE;
+		return 1;
+	case AD9361_FIR_LOAD_WRITE_ENABLE:
+		ret = ad9361_spi_writef(phy->spi, transaction->is_rx
+			? REG_RX_ENABLE_FILTER_CTRL : REG_TX_ENABLE_FILTER_CTRL,
+			transaction->fir_enable_mask,
+			transaction->is_rx
+				? ((phy->rx_fir_dec == 4) ? 3 : phy->rx_fir_dec)
+				: ((phy->tx_fir_int == 4) ? 3 : phy->tx_fir_int));
+		if (ret < 0) {
+			ad9361_mark_calibration_state_unknown(phy);
+			transaction->status = ret;
+			return ad9361_fir_load_transaction_finish(transaction, ret);
+		}
+		transaction->fir_conf = FIR_NUM_TAPS(transaction->ntaps / 16 - 1) |
+			FIR_SELECT(transaction->dest) | FIR_START_CLK;
+		transaction->stage = AD9361_FIR_LOAD_WRITE_CONF;
+		return 1;
+	case AD9361_FIR_LOAD_WRITE_CONF:
+		ret = ad9361_spi_write(phy->spi, conf_reg,
+				       transaction->fir_conf);
+		if (ret < 0) {
+			ad9361_mark_calibration_state_unknown(phy);
+			transaction->status = ret;
+			return ad9361_fir_load_transaction_finish(transaction, ret);
+		}
+		transaction->fir_clock_started = true;
+		transaction->stage = AD9361_FIR_LOAD_COEF_ADDR;
+		return 1;
+	case AD9361_FIR_LOAD_COEF_ADDR:
+		ret = ad9361_spi_write(phy->spi, addr_reg, transaction->tap);
+		if (ret < 0)
+			goto write_failed;
+		transaction->stage = AD9361_FIR_LOAD_COEF_LOW;
+		return 1;
+	case AD9361_FIR_LOAD_COEF_LOW:
+		ret = ad9361_spi_write(phy->spi,
+			REG_TX_FILTER_COEF_WRITE_DATA_1 + transaction->reg_offset,
+			transaction->coef[transaction->tap] & 0xff);
+		if (ret < 0)
+			goto write_failed;
+		transaction->stage = AD9361_FIR_LOAD_COEF_HIGH;
+		return 1;
+	case AD9361_FIR_LOAD_COEF_HIGH:
+		ret = ad9361_spi_write(phy->spi,
+			REG_TX_FILTER_COEF_WRITE_DATA_2 + transaction->reg_offset,
+			((uint16_t)transaction->coef[transaction->tap] >> 8) & 0xff);
+		if (ret < 0)
+			goto write_failed;
+		transaction->stage = AD9361_FIR_LOAD_COEF_COMMIT;
+		return 1;
+	case AD9361_FIR_LOAD_COEF_COMMIT:
+		ret = ad9361_spi_write(phy->spi, conf_reg,
+				       transaction->fir_conf | FIR_WRITE);
+		if (ret < 0)
+			goto write_failed;
+		transaction->stage = AD9361_FIR_LOAD_COEF_READ_1;
+		return 1;
+	case AD9361_FIR_LOAD_COEF_READ_1:
+	case AD9361_FIR_LOAD_COEF_READ_2:
+		ret = ad9361_spi_write(phy->spi,
+			REG_TX_FILTER_COEF_READ_DATA_2 + transaction->reg_offset, 0);
+		if (ret < 0)
+			goto write_failed;
+		if (transaction->stage == AD9361_FIR_LOAD_COEF_READ_1) {
+			transaction->stage = AD9361_FIR_LOAD_COEF_READ_2;
+			return 1;
+		}
+		if (++transaction->tap < transaction->ntaps) {
+			transaction->stage = AD9361_FIR_LOAD_COEF_ADDR;
+			return 1;
+		}
+		transaction->stage = AD9361_FIR_LOAD_STOP_CONF;
+		return 1;
+	case AD9361_FIR_LOAD_STOP_CONF:
+		ret = ad9361_spi_write(phy->spi, conf_reg,
+				       transaction->fir_conf);
+		if (ret < 0)
+			goto write_failed;
+		transaction->stage = AD9361_FIR_LOAD_CLEAR_CLOCK;
+		return 1;
+	case AD9361_FIR_LOAD_CLEAR_CLOCK:
+		transaction->fir_conf &= ~FIR_START_CLK;
+		ret = ad9361_spi_write(phy->spi, conf_reg,
+				       transaction->fir_conf);
+		if (ret < 0)
+			goto write_failed;
+		transaction->fir_clock_started = false;
+#ifdef DEBUG
+		if (transaction->status >= 0) {
+		ret = ad9361_verify_fir_filter_coef(phy,
+			(enum fir_dest)transaction->dest, transaction->ntaps,
+			transaction->coef);
+		if (ret < 0) {
+			transaction->status = ret;
+			transaction->stage = AD9361_FIR_LOAD_RESTORE_ENABLE;
+			return 1;
+		}
+		}
+#endif
+		transaction->stage = AD9361_FIR_LOAD_RESTORE_ENABLE;
+		return 1;
+	case AD9361_FIR_LOAD_RESTORE_ENABLE:
+		ret = ad9361_spi_writef(phy->spi, transaction->is_rx
+			? REG_RX_ENABLE_FILTER_CTRL : REG_TX_ENABLE_FILTER_CTRL,
+			transaction->fir_enable_mask, transaction->fir_enable);
+		transaction->fir_enable_saved = false;
+		if (ret < 0) {
+			if (transaction->cleanup_status == 0)
+				transaction->cleanup_status = ret;
+			ad9361_mark_calibration_state_unknown(phy);
+			if (transaction->status >= 0)
+				transaction->status = ret;
+		}
+		if (transaction->ensm_forced &&
+		    !ad9361_calibration_state_unknown(phy))
+			return ad9361_fir_load_transaction_begin_restore(transaction);
+		return ad9361_fir_load_transaction_finish(transaction,
+			transaction->status);
+	case AD9361_FIR_LOAD_ENSM_RESTORE:
+		ret = ad9361_ensm_transition_poll(phy, &transaction->ensm_job);
+		if (ret == 1)
+			return 1;
+		if (ret < 0 && transaction->cleanup_status == 0)
+			transaction->cleanup_status = ret;
+		return ad9361_fir_load_transaction_finish(transaction,
+			transaction->status);
+	case AD9361_FIR_LOAD_FINISH:
+		return ad9361_fir_load_transaction_finish(transaction,
+			transaction->status);
+	default:
+		ad9361_mark_calibration_state_unknown(phy);
+		transaction->status = -EIO;
+		return ad9361_fir_load_transaction_finish(transaction, -EIO);
+	}
+
+restore:
+	transaction->status = ret;
+	if (ad9361_calibration_state_unknown(phy))
+		return ad9361_fir_load_transaction_finish(transaction, ret);
+	if (transaction->fir_clock_started) {
+		transaction->fir_conf &= ~FIR_START_CLK;
+		transaction->stage = AD9361_FIR_LOAD_CLEAR_CLOCK;
+		return 1;
+	}
+	if (transaction->fir_enable_saved) {
+		transaction->stage = AD9361_FIR_LOAD_RESTORE_ENABLE;
+		return 1;
+	}
+	if (transaction->ensm_forced)
+		return ad9361_fir_load_transaction_begin_restore(transaction);
+	return ad9361_fir_load_transaction_finish(transaction, ret);
+
+write_failed:
+	ad9361_mark_calibration_state_unknown(phy);
+	transaction->status = ret;
+	return ad9361_fir_load_transaction_finish(transaction, ret);
 }
 
 /**

@@ -430,6 +430,12 @@ int32_t ad9361_set_rx_fir_config_with_cleanup(
 int32_t ad9361_set_tx_fir_config_with_cleanup(
 		struct ad9361_rf_phy *phy, AD9361_TXFIRConfig fir_cfg,
 		int32_t *cleanup_status);
+int32_t ad9361_set_rx_fir_config_transaction_start(
+		struct ad9361_rf_phy *phy, const AD9361_RXFIRConfig *fir_cfg,
+		struct ad9361_fir_load_transaction *transaction);
+int32_t ad9361_set_tx_fir_config_transaction_start(
+		struct ad9361_rf_phy *phy, const AD9361_TXFIRConfig *fir_cfg,
+		struct ad9361_fir_load_transaction *transaction);
 int32_t ad9361_set_rx_fir_en_dis_with_cleanup(
 		struct ad9361_rf_phy *phy, uint8_t en_dis,
 		int32_t *cleanup_status);
