@@ -12466,6 +12466,11 @@ int32_t ad9361_rf_bandwidth_transaction_poll(
 			transaction->status = ret;
 			transaction->stage = AD9361_RF_BANDWIDTH_TRANSACTION_RESTORE;
 		} else if (phy->manual_tx_quad_cal_en) {
+			/* The filters were retuned for the new bandwidth; any TX QUAD
+			 * result now describes the old one. Mark it stale so the next
+			 * ad9361_ensure_tx_quad_calib() (before TX is used) reruns it
+			 * instead of trusting the previous bandwidth's correction. */
+			ad9361_invalidate_tx_quad_calib(phy);
 			transaction->stage = AD9361_RF_BANDWIDTH_TRANSACTION_RESTORE;
 		} else {
 			transaction->stage = AD9361_RF_BANDWIDTH_TRANSACTION_TX_QUAD_START;
