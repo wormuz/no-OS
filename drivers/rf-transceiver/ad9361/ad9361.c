@@ -12714,17 +12714,19 @@ static int32_t ad9361_verify_fir_filter_coef(struct ad9361_rf_phy *phy,
 			ret = ad9361_spi_write(spi, REG_TX_FILTER_COEF_ADDR + offs, val);
 			if (ret < 0)
 				goto restore;
-			low = ad9361_spi_read(spi,
-					      REG_TX_FILTER_COEF_READ_DATA_1 + offs);
-			if (low < 0) {
-				ret = low;
-				goto restore;
-			}
-			high = ad9361_spi_read(spi,
-					       REG_TX_FILTER_COEF_READ_DATA_2 + offs);
-			if (high < 0) {
-				ret = high;
-				goto restore;
+			/* READ_DATA_2 and READ_DATA_1 are adjacent: one two-byte
+			 * read (the address decrements, so high byte first) instead
+			 * of two transactions. A wrong pairing cannot pass: the
+			 * comparison below fails the load with -EIO. */
+			{
+				uint8_t rd[2];
+
+				ret = ad9361_spi_readm(spi,
+					REG_TX_FILTER_COEF_READ_DATA_2 + offs, rd, 2);
+				if (ret < 0)
+					goto restore;
+				high = rd[0];
+				low = rd[1];
 			}
 			tmp = (low & 0xFF) | ((high & 0xFF) << 8);
 
@@ -13213,15 +13215,35 @@ int32_t ad9361_load_fir_filter_coef_with_cleanup(
 	FIR_SPI_WRITE(REG_TX_FILTER_CONF + offs, fir_conf);
 	fir_clock_started = true;
 
+	/* The same six ordered single-byte writes per tap, sent as two runs of
+	 * three: a platform with a register-script transport (bladeRF NIOS
+	 * WRITE_BATCH) issues each run in one round trip instead of three. */
 	for (val = 0; val < ntaps; val++) {
-		FIR_SPI_WRITE(REG_TX_FILTER_COEF_ADDR + offs, val);
-		FIR_SPI_WRITE(REG_TX_FILTER_COEF_WRITE_DATA_1 + offs,
-			      coef[val] & 0xFF);
-		FIR_SPI_WRITE(REG_TX_FILTER_COEF_WRITE_DATA_2 + offs,
-			      ((uint16_t)coef[val] >> 8) & 0xFF);
-		FIR_SPI_WRITE(REG_TX_FILTER_CONF + offs, fir_conf | FIR_WRITE);
-		FIR_SPI_WRITE(REG_TX_FILTER_COEF_READ_DATA_2 + offs, 0);
-		FIR_SPI_WRITE(REG_TX_FILTER_COEF_READ_DATA_2 + offs, 0);
+		const uint16_t tap_regs[6] = {
+			REG_TX_FILTER_COEF_ADDR + offs,
+			REG_TX_FILTER_COEF_WRITE_DATA_1 + offs,
+			REG_TX_FILTER_COEF_WRITE_DATA_2 + offs,
+			REG_TX_FILTER_CONF + offs,
+			REG_TX_FILTER_COEF_READ_DATA_2 + offs,
+			REG_TX_FILTER_COEF_READ_DATA_2 + offs,
+		};
+		const uint8_t tap_values[6] = {
+			(uint8_t)val,
+			coef[val] & 0xFF,
+			((uint16_t)coef[val] >> 8) & 0xFF,
+			(uint8_t)(fir_conf | FIR_WRITE),
+			0,
+			0,
+		};
+
+		ret = ad9361_spi_write_register_run(spi, tap_regs, tap_values, 3);
+		if (ret >= 0)
+			ret = ad9361_spi_write_register_run(spi, tap_regs + 3,
+							    tap_values + 3, 3);
+		if (ret < 0) {
+			ad9361_mark_calibration_state_unknown(phy);
+			goto fir_restore;
+		}
 	}
 
 	FIR_SPI_WRITE(REG_TX_FILTER_CONF + offs, fir_conf);
