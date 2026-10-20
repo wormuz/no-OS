@@ -8336,6 +8336,10 @@ int32_t ad9361_set_trx_clock_chain_freq(struct ad9361_rf_phy *phy,
 	return ad9361_set_trx_clock_chain_freq_with_cleanup(phy, freq, NULL);
 }
 
+/* Kept out of line: inlined, its clock-chain transaction lands in the
+ * caller's frame, and ad9361_dig_tune_delay() is entered again from inside
+ * that transaction's poll, so the deepest stack path carried it twice. */
+__attribute__((noinline))
 int32_t ad9361_set_trx_clock_chain_freq_with_cleanup(
 	struct ad9361_rf_phy *phy, uint32_t freq, int32_t *cleanup_status)
 {
