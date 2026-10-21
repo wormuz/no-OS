@@ -15157,8 +15157,17 @@ int32_t ad9361_rfpll_int_recalc_rate_checked(struct refclk_scale *clk_priv,
 
 	if (profile) {
 		bool tx = clk_priv->source == TX_RFPLL_INT;
-		if (profile > NO_OS_ARRAY_SIZE(phy->fastlock.entry[0]))
+		if (profile > NO_OS_ARRAY_SIZE(phy->fastlock.entry[0])) {
+			/* 0xff: ad9361_fastlock_invalidate_current_lo() - an agent
+			 * outside this driver recalled a profile and nobody told it
+			 * which. Every clock-chain recalculation then fails here, so
+			 * say so instead of a bare -EINVAL from deep in a rate set. */
+			dev_err(&clk_priv->spi->dev,
+				"%s: %s LO unknown (fastlock profile %"PRIu32
+				" recalled outside the driver), sync it first",
+				__func__, tx ? "TX" : "RX", profile);
 			return -EINVAL;
+		}
 		profile = profile - 1;
 
 		ret = ad9361_fastlock_readval(phy, tx, profile, 4);
