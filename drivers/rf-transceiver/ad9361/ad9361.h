@@ -2870,6 +2870,9 @@ enum rx_gain_table_name {
 	RXGAIN_TBLS_END,
 };
 
+/* phy->current_table when no table is known to be loaded. */
+#define NO_GAIN_TABLE		((uint32_t)-1)
+
 struct gain_table_info {
 	uint64_t start;
 	uint64_t end;
@@ -3719,26 +3722,31 @@ struct ad9361_rfpll_rate_transaction {
 
 /* Retained gain-table load. Each poll performs at most one SPI helper (or one
  * platform row callback); direct-SPI row settling is represented by a
- * deadline between polls. Keep the object at a stable address to terminal. */
+ * deadline between polls. Keep the object at a stable address to terminal.
+ * `phy` is NULL for a load started by ad9361_gain_table_load_start(). */
 struct ad9361_gain_table_transaction {
 	struct ad9361_rf_phy *phy;
-	uint64_t frequency_hz;
+	struct no_os_spi_desc *spi;
+	/* Table being loaded, and the loaded one whose dB the manual gain
+	 * indices keep (NULL: unknown, indices are clamped to the new one). */
+	const struct gain_table_info *info;
+	const struct gain_table_info *old_info;
 	uint64_t delay_until_us;
-	uint32_t dest;
-	uint32_t band;
-	uint32_t index_max;
-	uint32_t row;
-	uint32_t rx1_gain_index;
-	uint32_t rx2_gain_index;
-	uint32_t lna;
-	uint32_t lpf_tia_mask;
-	int32_t rx1_gain;
-	int32_t rx2_gain;
-	int32_t tx_quad_lpf_tia_match;
+	int32_t terminal_status;
+	int16_t tx_quad_lpf_tia_match;
+	int8_t rx1_gain;
+	int8_t rx2_gain;
+	uint8_t band;
+	uint8_t dest;
+	uint8_t row;
+	uint8_t rx1_gain_index;
+	uint8_t rx2_gain_index;
+	uint8_t lna;
+	uint8_t lpf_tia_mask;
 	uint8_t stage;
+	bool split_gt;
 	bool active;
 	bool terminal;
-	int32_t terminal_status;
 };
 
 #define AD9361_GAIN_TABLE_ENABLE_FULL 0u
@@ -3766,6 +3774,18 @@ int32_t ad9361_gain_table_transaction_poll(
 	struct ad9361_gain_table_transaction *transaction);
 uint32_t ad9361_gain_table_transaction_poll_delay_us(
 	const struct ad9361_gain_table_transaction *transaction);
+/* The same load without a PHY: table `info` over `spi`, keeping the manual
+ * gain in dB of the loaded table `old_info` (NULL when unknown). The caller
+ * owns which table is loaded; poll returns 1, 0 when loaded, or an error
+ * after which the table contents are unknown. */
+int32_t ad9361_gain_table_load_start(
+	struct no_os_spi_desc *spi, const struct gain_table_info *info,
+	const struct gain_table_info *old_info, bool split_gt, bool elna,
+	uint32_t dest, struct ad9361_gain_table_transaction *transaction);
+int32_t ad9361_gain_table_load_poll(
+	struct ad9361_gain_table_transaction *transaction);
+/* ADI gain tables, terminated by an entry with tab == NULL. */
+extern struct gain_table_info ad9361_adi_gt_info[];
 
 #define AD9361_RFPLL_TRANSACTION_PROGRAM  0u
 #define AD9361_RFPLL_TRANSACTION_WAIT    1u

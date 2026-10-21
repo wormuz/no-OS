@@ -49,8 +49,6 @@
 
 #define diff_abs(x, y) ((x) > (y) ? (x - y) : (y - x))
 
-#define NO_GAIN_TABLE		((uint32_t)-1)
-
 void ad9361_invalidate_tx_quad_calib(struct ad9361_rf_phy *phy);
 static void ad9361_tx_quad_history_commit(struct ad9361_rf_phy *phy);
 void ad9361_mark_calibration_state_unknown(struct ad9361_rf_phy *phy);
@@ -1943,12 +1941,43 @@ static int32_t ad9361_gain_table_transaction_finish(
 	return status;
 }
 
+int32_t ad9361_gain_table_load_start(
+	struct no_os_spi_desc *spi, const struct gain_table_info *info,
+	const struct gain_table_info *old_info, bool split_gt, bool elna,
+	uint32_t dest, struct ad9361_gain_table_transaction *transaction)
+{
+	if (!spi || !info || !transaction || !dest || (dest & ~3U))
+		return -EINVAL;
+	if (transaction->active)
+		return -EBUSY;
+	if (split_gt != !!info->split_table || !info->tab ||
+	    !info->abs_gain_tbl || !info->max_index ||
+	    info->max_index > SIZE_FULL_TABLE)
+		return -EINVAL;
+	if (old_info && (!old_info->abs_gain_tbl || !old_info->max_index))
+		return -EIO;
+
+	memset(transaction, 0, sizeof(*transaction));
+	transaction->spi = spi;
+	transaction->info = info;
+	transaction->old_info = old_info;
+	transaction->dest = (uint8_t)dest;
+	transaction->lna = elna ? EXT_LNA_CTRL : 0;
+	transaction->split_gt = split_gt;
+	transaction->lpf_tia_mask = split_gt ? 0x20 : 0x3F;
+	transaction->tx_quad_lpf_tia_match = -EINVAL;
+	transaction->active = true;
+	transaction->stage = AD9361_GAIN_TABLE_ENABLE_FULL;
+	return 0;
+}
+
 int32_t ad9361_gain_table_transaction_start(
 	struct ad9361_rf_phy *phy, uint64_t frequency_hz, uint32_t dest,
 	struct ad9361_gain_table_transaction *transaction)
 {
 	struct gain_table_info *info;
 	uint32_t band;
+	int32_t ret;
 
 	if (!phy || !phy->spi || !phy->pdata || !phy->gt_info ||
 	    !transaction || !frequency_hz || !dest || (dest & ~3U))
@@ -1963,34 +1992,29 @@ int32_t ad9361_gain_table_transaction_start(
 	if (band >= RXGAIN_TBLS_END)
 		return -EINVAL;
 	info = &phy->gt_info[band];
-	if (frequency_hz <= info->start || frequency_hz > info->end ||
-	    phy->pdata->split_gt != info->split_table || !info->tab ||
-	    !info->abs_gain_tbl || !info->max_index ||
-	    info->max_index > SIZE_FULL_TABLE)
+	if (frequency_hz <= info->start || frequency_hz > info->end)
 		return -EINVAL;
 	if (phy->current_table != NO_GAIN_TABLE &&
-	    (phy->current_table >= RXGAIN_TBLS_END ||
-	     !phy->gt_info[phy->current_table].abs_gain_tbl ||
-	     !phy->gt_info[phy->current_table].max_index))
+	    phy->current_table >= RXGAIN_TBLS_END)
 		return -EIO;
 
-	memset(transaction, 0, sizeof(*transaction));
+	ret = ad9361_gain_table_load_start(
+		      phy->spi, info,
+		      phy->current_table == NO_GAIN_TABLE ? NULL :
+		      &phy->gt_info[phy->current_table],
+		      phy->pdata->split_gt,
+		      phy->pdata->elna_ctrl.elna_in_gaintable_all_index_en,
+		      dest, transaction);
+	if (ret < 0)
+		return ret;
 	transaction->phy = phy;
-	transaction->frequency_hz = frequency_hz;
-	transaction->dest = dest;
-	transaction->band = band;
-	transaction->index_max = info->max_index;
-	transaction->lna = phy->pdata->elna_ctrl.elna_in_gaintable_all_index_en ?
-			   EXT_LNA_CTRL : 0;
-	transaction->lpf_tia_mask = phy->pdata->split_gt ? 0x20 : 0x3F;
-	transaction->tx_quad_lpf_tia_match = -EINVAL;
+	transaction->band = (uint8_t)band;
 	if (phy->current_table == band) {
+		transaction->active = false;
 		transaction->terminal = true;
 		transaction->terminal_status = 0;
 		return 0;
 	}
-	transaction->active = true;
-	transaction->stage = AD9361_GAIN_TABLE_ENABLE_FULL;
 	phy->gain_table_transaction = transaction;
 	return 0;
 }
@@ -2008,40 +2032,56 @@ uint32_t ad9361_gain_table_transaction_poll_delay_us(
 	return remaining > UINT32_MAX ? UINT32_MAX : (uint32_t)remaining;
 }
 
+/* Manual gain index of one receiver after the old table, in dB of the old
+ * table (ad9361_load_gt keeps the gain, not the index). Without a known old
+ * table the index is taken as one of the new table, clamped to it. */
+static int32_t ad9361_gain_table_read_gain(
+	struct ad9361_gain_table_transaction *transaction, uint32_t reg,
+	int8_t *gain)
+{
+	const struct gain_table_info *old = transaction->old_info;
+	const struct gain_table_info *info = transaction->info;
+	uint32_t set_gain;
+	int32_t ret;
+
+	ret = ad9361_spi_readf(transaction->spi, reg, RX_FULL_TBL_IDX_MASK);
+	if (ret < 0)
+		return ret;
+	set_gain = (uint32_t)ret;
+	if (old) {
+		if (set_gain >= old->max_index)
+			return -EINVAL;
+		*gain = old->abs_gain_tbl[set_gain];
+	} else {
+		if (set_gain >= info->max_index)
+			set_gain = info->max_index - 1;
+		*gain = info->abs_gain_tbl[set_gain];
+	}
+	return 0;
+}
+
 #if defined(BLADERF_NIOS_BUILD)
 __attribute__((optimize("jump-tables")))
 #endif
-int32_t ad9361_gain_table_transaction_poll(
-	struct ad9361_rf_phy *phy,
+int32_t ad9361_gain_table_load_poll(
 	struct ad9361_gain_table_transaction *transaction)
 {
 	struct no_os_spi_desc *spi;
-	struct gain_table_info *info;
-	uint32_t set_gain;
+	const struct gain_table_info *info;
+	uint8_t config;
+	int32_t index;
 	int32_t ret = 0;
 
-	if (!phy || !transaction)
+	if (!transaction)
 		return -EINVAL;
 	if (transaction->terminal)
-		return transaction->phy == phy ? transaction->terminal_status : -EINVAL;
-	if (!transaction->active || transaction->phy != phy ||
-	    phy->gain_table_transaction != transaction || !phy->spi ||
-	    transaction->band >= RXGAIN_TBLS_END ||
-	    transaction->stage > AD9361_GAIN_TABLE_RX2_INDEX) {
-		if (transaction->phy) {
-			transaction->phy->current_table = NO_GAIN_TABLE;
-			ad9361_mark_calibration_state_unknown(transaction->phy);
-		}
-		phy->current_table = NO_GAIN_TABLE;
-		ad9361_mark_calibration_state_unknown(phy);
+		return transaction->terminal_status;
+	if (!transaction->active || !transaction->spi || !transaction->info ||
+	    transaction->stage > AD9361_GAIN_TABLE_RX2_INDEX)
 		return ad9361_gain_table_transaction_finish(transaction, -EIO);
-	}
-	if (ad9361_calibration_state_unknown(phy)) {
-		phy->current_table = NO_GAIN_TABLE;
-		return ad9361_gain_table_transaction_finish(transaction, -EIO);
-	}
-	spi = phy->spi;
-	info = &phy->gt_info[transaction->band];
+	spi = transaction->spi;
+	info = transaction->info;
+	config = START_GAIN_TABLE_CLOCK | RECEIVER_SELECT(transaction->dest);
 	if (transaction->stage == AD9361_GAIN_TABLE_ROW_DELAY ||
 	    transaction->stage == AD9361_GAIN_TABLE_FINAL_DELAY) {
 		if (ad9361_gain_table_transaction_poll_delay_us(transaction) != 0)
@@ -2050,7 +2090,7 @@ int32_t ad9361_gain_table_transaction_poll(
 		transaction->stage = transaction->stage == AD9361_GAIN_TABLE_ROW_DELAY ?
 			AD9361_GAIN_TABLE_ROW_ADDR : AD9361_GAIN_TABLE_STOP;
 		if (transaction->stage == AD9361_GAIN_TABLE_ROW_ADDR &&
-		    transaction->row >= transaction->index_max)
+		    transaction->row >= info->max_index)
 			transaction->stage = AD9361_GAIN_TABLE_FINAL_CLOCK;
 		return 1;
 	}
@@ -2059,58 +2099,30 @@ int32_t ad9361_gain_table_transaction_poll(
 	case AD9361_GAIN_TABLE_ENABLE_FULL:
 		ret = ad9361_spi_writef(spi, REG_AGC_CONFIG_2,
 					AGC_USE_FULL_GAIN_TABLE,
-					!phy->pdata->split_gt);
+					!transaction->split_gt);
 		transaction->stage = AD9361_GAIN_TABLE_MAX_INDEX;
 		break;
 	case AD9361_GAIN_TABLE_MAX_INDEX:
 		ret = ad9361_spi_write(spi, REG_MAX_LMT_FULL_GAIN,
-				       transaction->index_max - 1);
+				       info->max_index - 1);
 		transaction->stage = AD9361_GAIN_TABLE_READ_RX1;
 		break;
 	case AD9361_GAIN_TABLE_READ_RX1:
-		ret = ad9361_spi_readf(spi, REG_RX1_MANUAL_LMT_FULL_GAIN,
-				       RX_FULL_TBL_IDX_MASK);
-		if (ret >= 0) {
-			set_gain = (uint32_t)ret;
-			if (phy->current_table != NO_GAIN_TABLE) {
-				if (set_gain >= phy->gt_info[phy->current_table].max_index) {
-					ret = -EINVAL;
-					break;
-				}
-				transaction->rx1_gain = phy->gt_info[
-					phy->current_table].abs_gain_tbl[set_gain];
-			} else {
-				if (set_gain >= transaction->index_max)
-					set_gain = transaction->index_max - 1;
-				transaction->rx1_gain = info->abs_gain_tbl[set_gain];
-			}
+		ret = ad9361_gain_table_read_gain(
+			      transaction, REG_RX1_MANUAL_LMT_FULL_GAIN,
+			      &transaction->rx1_gain);
+		if (ret >= 0)
 			transaction->stage = AD9361_GAIN_TABLE_READ_RX2;
-		}
 		break;
 	case AD9361_GAIN_TABLE_READ_RX2:
-		ret = ad9361_spi_readf(spi, REG_RX2_MANUAL_LMT_FULL_GAIN,
-				       RX_FULL_TBL_IDX_MASK);
-		if (ret >= 0) {
-			set_gain = (uint32_t)ret;
-			if (phy->current_table != NO_GAIN_TABLE) {
-				if (set_gain >= phy->gt_info[phy->current_table].max_index) {
-					ret = -EINVAL;
-					break;
-				}
-				transaction->rx2_gain = phy->gt_info[
-					phy->current_table].abs_gain_tbl[set_gain];
-			} else {
-				if (set_gain >= transaction->index_max)
-					set_gain = transaction->index_max - 1;
-				transaction->rx2_gain = info->abs_gain_tbl[set_gain];
-			}
+		ret = ad9361_gain_table_read_gain(
+			      transaction, REG_RX2_MANUAL_LMT_FULL_GAIN,
+			      &transaction->rx2_gain);
+		if (ret >= 0)
 			transaction->stage = AD9361_GAIN_TABLE_START;
-		}
 		break;
 	case AD9361_GAIN_TABLE_START:
-		ret = ad9361_spi_write(spi, REG_GAIN_TABLE_CONFIG,
-				       START_GAIN_TABLE_CLOCK |
-				       RECEIVER_SELECT(transaction->dest));
+		ret = ad9361_spi_write(spi, REG_GAIN_TABLE_CONFIG, config);
 		transaction->stage = AD9361_GAIN_TABLE_ROW_ADDR;
 		break;
 	case AD9361_GAIN_TABLE_ROW_ADDR:
@@ -2120,15 +2132,14 @@ int32_t ad9361_gain_table_transaction_poll(
 				info->tab[transaction->row][0] | transaction->lna,
 				info->tab[transaction->row][1],
 				info->tab[transaction->row][2],
-				START_GAIN_TABLE_CLOCK | WRITE_GAIN_TABLE |
-				RECEIVER_SELECT(transaction->dest), 2);
+				config | WRITE_GAIN_TABLE, 2);
 			if (ret >= 0) {
 				if ((info->tab[transaction->row][1] &
 				     transaction->lpf_tia_mask) == 0x20)
 					transaction->tx_quad_lpf_tia_match =
 						transaction->row;
 				transaction->row++;
-				if (transaction->row >= transaction->index_max)
+				if (transaction->row >= info->max_index)
 					transaction->stage = AD9361_GAIN_TABLE_FINAL_CLOCK;
 			}
 			break;
@@ -2155,8 +2166,7 @@ int32_t ad9361_gain_table_transaction_poll(
 		break;
 	case AD9361_GAIN_TABLE_ROW_COMMIT:
 		ret = ad9361_spi_write(spi, REG_GAIN_TABLE_CONFIG,
-				       START_GAIN_TABLE_CLOCK | WRITE_GAIN_TABLE |
-				       RECEIVER_SELECT(transaction->dest));
+				       config | WRITE_GAIN_TABLE);
 		if (ret >= 0) {
 			if ((info->tab[transaction->row][1] &
 			     transaction->lpf_tia_mask) == 0x20)
@@ -2168,9 +2178,7 @@ int32_t ad9361_gain_table_transaction_poll(
 		}
 		break;
 	case AD9361_GAIN_TABLE_FINAL_CLOCK:
-		ret = ad9361_spi_write(spi, REG_GAIN_TABLE_CONFIG,
-				       START_GAIN_TABLE_CLOCK |
-				       RECEIVER_SELECT(transaction->dest));
+		ret = ad9361_spi_write(spi, REG_GAIN_TABLE_CONFIG, config);
 		if (ret >= 0) {
 			transaction->delay_until_us =
 				ad9361_gain_table_time_us() + 2ULL;
@@ -2180,18 +2188,16 @@ int32_t ad9361_gain_table_transaction_poll(
 	case AD9361_GAIN_TABLE_STOP:
 		ret = ad9361_spi_write(spi, REG_GAIN_TABLE_CONFIG, 0);
 		if (ret >= 0) {
-			int32_t index;
-
 			index = ad9361_gain_table_find_index(
 				info->abs_gain_tbl, info->max_index,
 				transaction->rx1_gain);
 			transaction->rx1_gain_index = index < 0 ?
-				info->max_index - 1 : (uint32_t)index;
+				info->max_index - 1 : (uint8_t)index;
 			index = ad9361_gain_table_find_index(
 				info->abs_gain_tbl, info->max_index,
 				transaction->rx2_gain);
 			transaction->rx2_gain_index = index < 0 ?
-				info->max_index - 1 : (uint32_t)index;
+				info->max_index - 1 : (uint8_t)index;
 			transaction->stage = AD9361_GAIN_TABLE_RX1_INDEX;
 		}
 		break;
@@ -2205,25 +2211,56 @@ int32_t ad9361_gain_table_transaction_poll(
 	case AD9361_GAIN_TABLE_RX2_INDEX:
 		ret = ad9361_spi_write(spi, REG_RX2_MANUAL_LMT_FULL_GAIN,
 				       transaction->rx2_gain_index);
-		if (ret >= 0) {
-			phy->current_table = transaction->band;
-			phy->tx_quad_lpf_tia_match =
-				transaction->tx_quad_lpf_tia_match;
+		if (ret >= 0)
 			return ad9361_gain_table_transaction_finish(transaction, 0);
-		}
 		break;
 	default:
 		ret = -EINVAL;
 		break;
 	}
 
-	if (ret < 0) {
-		/* An interrupted indirect table write leaves its clock/rows ambiguous. */
+	/* An interrupted indirect table write leaves its clock/rows ambiguous. */
+	if (ret < 0)
+		return ad9361_gain_table_transaction_finish(transaction, ret);
+	return 1;
+}
+
+int32_t ad9361_gain_table_transaction_poll(
+	struct ad9361_rf_phy *phy,
+	struct ad9361_gain_table_transaction *transaction)
+{
+	int32_t ret;
+
+	if (!phy || !transaction)
+		return -EINVAL;
+	if (transaction->terminal)
+		return transaction->phy == phy ? transaction->terminal_status : -EINVAL;
+	if (!transaction->active || transaction->phy != phy ||
+	    phy->gain_table_transaction != transaction || !phy->spi ||
+	    transaction->band >= RXGAIN_TBLS_END ||
+	    transaction->stage > AD9361_GAIN_TABLE_RX2_INDEX) {
+		if (transaction->phy) {
+			transaction->phy->current_table = NO_GAIN_TABLE;
+			ad9361_mark_calibration_state_unknown(transaction->phy);
+		}
 		phy->current_table = NO_GAIN_TABLE;
 		ad9361_mark_calibration_state_unknown(phy);
-		return ad9361_gain_table_transaction_finish(transaction, ret);
+		return ad9361_gain_table_transaction_finish(transaction, -EIO);
 	}
-	return 1;
+	if (ad9361_calibration_state_unknown(phy)) {
+		phy->current_table = NO_GAIN_TABLE;
+		return ad9361_gain_table_transaction_finish(transaction, -EIO);
+	}
+	ret = ad9361_gain_table_load_poll(transaction);
+	if (ret == 0) {
+		phy->current_table = transaction->band;
+		phy->tx_quad_lpf_tia_match =
+			transaction->tx_quad_lpf_tia_match;
+	} else if (ret < 0) {
+		phy->current_table = NO_GAIN_TABLE;
+		ad9361_mark_calibration_state_unknown(phy);
+	}
+	return ret;
 }
 
 static int32_t ad9361_load_gt(struct ad9361_rf_phy *phy, uint64_t freq,
