@@ -3741,6 +3741,11 @@ struct ad9361_gain_table_transaction {
 	uint8_t row;
 	uint8_t rx1_gain_index;
 	uint8_t rx2_gain_index;
+	/* Manual indices to write after the rows instead of the re-map;
+	 * AD9361_GAIN_TABLE_INDEX_KEEP (or any index past the table): re-map.
+	 * Set after start, before the first poll. */
+	uint8_t rx1_index_set;
+	uint8_t rx2_index_set;
 	uint8_t lna;
 	uint8_t lpf_tia_mask;
 	uint8_t stage;
@@ -3749,6 +3754,7 @@ struct ad9361_gain_table_transaction {
 	bool terminal;
 };
 
+#define AD9361_GAIN_TABLE_INDEX_KEEP  0xffu
 #define AD9361_GAIN_TABLE_ENABLE_FULL 0u
 #define AD9361_GAIN_TABLE_MAX_INDEX   1u
 #define AD9361_GAIN_TABLE_READ_RX1    2u
@@ -3784,6 +3790,10 @@ int32_t ad9361_gain_table_load_start(
 	uint32_t dest, struct ad9361_gain_table_transaction *transaction);
 int32_t ad9361_gain_table_load_poll(
 	struct ad9361_gain_table_transaction *transaction);
+/* Manual index of table `info` nearest to gain_db (the full-table gain
+ * write's choice), -EINVAL above the table. */
+int32_t ad9361_gain_table_index(const struct gain_table_info *info,
+				int32_t gain_db);
 /* ADI gain tables, terminated by an entry with tab == NULL. */
 extern struct gain_table_info ad9361_adi_gt_info[];
 

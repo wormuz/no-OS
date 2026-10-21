@@ -1928,6 +1928,15 @@ static int32_t ad9361_gain_table_find_index(
 	return -EINVAL;
 }
 
+int32_t ad9361_gain_table_index(const struct gain_table_info *info,
+				int32_t gain_db)
+{
+	if (!info)
+		return -EINVAL;
+	return ad9361_gain_table_find_index(info->abs_gain_tbl, info->max_index,
+					    gain_db);
+}
+
 static int32_t ad9361_gain_table_transaction_finish(
 		struct ad9361_gain_table_transaction *transaction, int32_t status)
 {
@@ -1966,6 +1975,8 @@ int32_t ad9361_gain_table_load_start(
 	transaction->split_gt = split_gt;
 	transaction->lpf_tia_mask = split_gt ? 0x20 : 0x3F;
 	transaction->tx_quad_lpf_tia_match = -EINVAL;
+	transaction->rx1_index_set = AD9361_GAIN_TABLE_INDEX_KEEP;
+	transaction->rx2_index_set = AD9361_GAIN_TABLE_INDEX_KEEP;
 	transaction->active = true;
 	transaction->stage = AD9361_GAIN_TABLE_ENABLE_FULL;
 	return 0;
@@ -2198,6 +2209,12 @@ int32_t ad9361_gain_table_load_poll(
 				transaction->rx2_gain);
 			transaction->rx2_gain_index = index < 0 ?
 				info->max_index - 1 : (uint8_t)index;
+			if (transaction->rx1_index_set < info->max_index)
+				transaction->rx1_gain_index =
+					transaction->rx1_index_set;
+			if (transaction->rx2_index_set < info->max_index)
+				transaction->rx2_gain_index =
+					transaction->rx2_index_set;
 			transaction->stage = AD9361_GAIN_TABLE_RX1_INDEX;
 		}
 		break;
