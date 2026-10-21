@@ -9112,7 +9112,8 @@ void ad9361_clear_state(struct ad9361_rf_phy *phy)
 	phy->rfdc_track_en = true;
 	phy->bbdc_track_en = true;
 	phy->quad_track_en = true;
-	phy->rxquad_track_mask = phy->pdata->rx2tx2 ?
+	phy->rxquad_track_mask = !phy->pdata ? 0 :
+		phy->pdata->rx2tx2 ?
 		(ENABLE_TRACKING_MODE_CH1 | ENABLE_TRACKING_MODE_CH2) :
 		((phy->pdata->rx1tx1_mode_use_rx_num == 1) ?
 		 ENABLE_TRACKING_MODE_CH1 : ENABLE_TRACKING_MODE_CH2);
