@@ -2301,6 +2301,12 @@ static int32_t ad9361_load_gt(struct ad9361_rf_phy *phy, uint64_t freq,
 	return ret;
 }
 
+int32_t ad9361_load_gain_table(struct ad9361_rf_phy *phy, uint64_t freq,
+			       uint32_t dest)
+{
+	return ad9361_load_gt(phy, freq, dest);
+}
+
 /**
  * Setup the external low-noise amplifier (LNA).
  * @param phy The AD9361 state structure.
@@ -3333,6 +3339,17 @@ out:
  * @param rx_gain The rf_rx_gain struct containing the RF gain.
  * @return 0 in case of success, negative error code otherwise.
  */
+/* dev_err is compiled out in the host build, so the branch that made
+ * ad9361_set_rx_gain return -EIO is left here for the libbladeRF caller to
+ * log: 'a' calibration state unknown, 'b' no valid current gain table,
+ * 'c' AGC_CONFIG_1 SPI read failed, 0 none. */
+static char ad9361_rx_gain_eio_branch;
+
+char ad9361_get_rx_gain_eio_branch(void)
+{
+	return ad9361_rx_gain_eio_branch;
+}
+
 int32_t ad9361_set_rx_gain(struct ad9361_rf_phy *phy,
 			   uint32_t rx_id, struct rf_rx_gain *rx_gain)
 {
@@ -3344,11 +3361,16 @@ int32_t ad9361_set_rx_gain(struct ad9361_rf_phy *phy,
 
 	if (!phy || !phy->spi || !phy->pdata || !rx_gain)
 		return -EINVAL;
-	if (ad9361_calibration_state_unknown(phy))
+	ad9361_rx_gain_eio_branch = 0;
+	if (ad9361_calibration_state_unknown(phy)) {
+		ad9361_rx_gain_eio_branch = 'a';
 		return -EIO;
+	}
 	if (ad9361_operation_busy(phy))
 		return -EBUSY;
 	rc = ad9361_validate_current_gain_table(phy);
+	if (rc == -EIO)
+		ad9361_rx_gain_eio_branch = 'b';
 	if (rc < 0)
 		return rc;
 	spi = phy->spi;
@@ -3370,6 +3392,8 @@ int32_t ad9361_set_rx_gain(struct ad9361_rf_phy *phy,
 	spi_ret = ad9361_spi_read(spi, REG_AGC_CONFIG_1);
 	if (spi_ret < 0) {
 		rc = spi_ret;
+		if (rc == -EIO)
+			ad9361_rx_gain_eio_branch = 'c';
 		goto out;
 	}
 	val = spi_ret;

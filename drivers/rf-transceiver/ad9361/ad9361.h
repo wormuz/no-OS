@@ -3772,6 +3772,12 @@ struct ad9361_gain_table_transaction {
 #define AD9361_GAIN_TABLE_RX1_INDEX   14u
 #define AD9361_GAIN_TABLE_RX2_INDEX   15u
 
+/* Load the RX gain table for `freq` into the receivers in `dest`
+ * (GT_RX1 | GT_RX2) and make it the driver's current table. */
+int32_t ad9361_load_gain_table(struct ad9361_rf_phy *phy, uint64_t freq,
+			       uint32_t dest);
+/* Branch of the last ad9361_set_rx_gain -EIO: 'a', 'b', 'c', or 0. */
+char ad9361_get_rx_gain_eio_branch(void);
 int32_t ad9361_gain_table_transaction_start(
 	struct ad9361_rf_phy *phy, uint64_t frequency_hz, uint32_t dest,
 	struct ad9361_gain_table_transaction *transaction);
