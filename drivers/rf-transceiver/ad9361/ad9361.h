@@ -4270,7 +4270,7 @@ struct ad9361_setup_transaction {
 	struct ad9361_ensm_transition_job post_cp_ensm_job;
 	struct ad9361_rf_phy *phy;
 	uint64_t phase_deadline_us;
-	uint64_t post_cp_mux_rate_hz;
+	uint32_t post_cp_mux_rate; /* ad9361_to_clk() units */
 	uint32_t synth_ref_freq_hz;
 	uint32_t bb_ref_freq_hz;
 	uint32_t bb_ref_scaled_rate_hz;

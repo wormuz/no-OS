@@ -10071,7 +10071,7 @@ static int32_t ad9361_setup_post_cp_mux_step(
 		phy->ref_clk_scale[tx ? TX_RFPLL_INT : RX_RFPLL_INT];
 	bool external = tx ? transaction->use_ext_tx_lo :
 				transaction->use_ext_rx_lo;
-	uint64_t lo_hz = tx ? phy->current_tx_lo_freq : phy->current_rx_lo_freq;
+	uint32_t lo_rate = tx ? phy->current_tx_lo_freq : phy->current_rx_lo_freq;
 	uint32_t synth_power_down_mask;
 	uint32_t external_buffer_mask;
 	uint32_t ready_mask;
@@ -10088,12 +10088,12 @@ static int32_t ad9361_setup_post_cp_mux_step(
 	 * new synthesizer rate is confirmed. After programming starts, validate the
 	 * value captured at cursor 0 instead of rejecting its later polls. */
 	if (!external && !(transaction->prefix_cursor >= 10U ?
-			   transaction->post_cp_mux_rate_hz : lo_hz))
+			   transaction->post_cp_mux_rate : lo_rate))
 		return -EIO;
 
 	switch (transaction->prefix_cursor) {
 	case 0:
-		transaction->post_cp_mux_rate_hz = lo_hz;
+		transaction->post_cp_mux_rate = lo_rate;
 		phy->setup_transaction = NULL;
 		ret = ad9361_ensm_transition_start(
 			phy, ENSM_STATE_ALERT, true,
@@ -10195,7 +10195,7 @@ static int32_t ad9361_setup_post_cp_mux_step(
 			return -EINVAL;
 		phy->setup_transaction = NULL;
 		ret = ad9361_rfpll_rate_transaction_start(
-			internal, ad9361_to_clk(transaction->post_cp_mux_rate_hz),
+			internal, transaction->post_cp_mux_rate,
 			phy->clks[internal->parent_source]->rate,
 			&transaction->post_cp_rfpll_job);
 		phy->setup_transaction = transaction;
@@ -15926,7 +15926,7 @@ int32_t ad9361_clk_mux_set_parent_with_cleanup(
 	int32_t ret, restore_ret;
 	bool tx;
 	bool source_switched = false;
-	uint64_t restore_hz;
+	uint32_t restore_rate; /* current_*_lo_freq is in ad9361_to_clk() units */
 	if (cleanup_status_out)
 		*cleanup_status_out = 0;
 
@@ -15941,9 +15941,9 @@ int32_t ad9361_clk_mux_set_parent_with_cleanup(
 	if (ad9361_operation_busy(phy))
 		return -EBUSY;
 	tx = (clk_priv->source == TX_RFPLL);
-	restore_hz = tx ? phy->current_tx_lo_freq : phy->current_rx_lo_freq;
+	restore_rate = tx ? phy->current_tx_lo_freq : phy->current_rx_lo_freq;
 	/* Do not switch from an external LO to an unconfigured internal PLL. */
-	if (!index && !restore_hz)
+	if (!index && !restore_rate)
 		return -EIO;
 
 	dev_dbg(&clk_priv->spi->dev, "%s: index %d", __func__, index);
@@ -15975,7 +15975,6 @@ int32_t ad9361_clk_mux_set_parent_with_cleanup(
 	if (ret >= 0 && index == 0) {
 		enum ad9361_clocks int_src = tx ? TX_RFPLL_INT : RX_RFPLL_INT;
 		struct refclk_scale *int_clk = phy->ref_clk_scale[int_src];
-		uint32_t restore_rate = ad9361_to_clk(restore_hz);
 
 		if (!int_clk ||
 		    (uint32_t)int_clk->parent_source >= NUM_AD9361_CLKS ||
@@ -15991,7 +15990,7 @@ int32_t ad9361_clk_mux_set_parent_with_cleanup(
 				"%s: %s internal PLL re-lock to %"PRIu64
 				" Hz failed: %"PRId32"\n",
 				__func__, tx ? "TX" : "RX",
-				restore_hz, ret);
+				ad9361_from_clk(restore_rate), ret);
 	}
 	if (ret < 0 && source_switched)
 		ad9361_mark_calibration_state_unknown(phy);
