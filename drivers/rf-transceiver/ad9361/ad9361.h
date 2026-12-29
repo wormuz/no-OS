@@ -3553,9 +3553,11 @@ struct ad9361_rf_phy {
  * bounded status observation and never sleeps. An active context cannot be
  * rebound to another PHY. The caller must retain exclusive ownership of the
  * PHY until poll() returns a terminal result. */
-/* timeout_us is retained for source compatibility and setup bookkeeping.
- * Neither elapsed time nor poll count terminates a calibration/status wait.
- * poll_delay_us only spaces observations; hardware status proves completion. */
+/* timeout_us is the documented maximum duration of the operation and acts as a
+ * hang guard: poll() returns -ETIMEDOUT only when an observation begun after
+ * start_us + timeout_us still finds the chip busy, and then latches the PHY
+ * calibration state unknown. A late caller that finds the operation finished
+ * succeeds. There is no limit on the number of polls. */
 struct ad9361_calibration_wait {
 	struct ad9361_rf_phy *phy;
 	uint32_t mask;
@@ -4539,7 +4541,7 @@ int32_t ad9361_status_wait_start(struct ad9361_rf_phy *phy,
  * not the raw masked register bits. */
 /* Returns 0 when the requested status is observed, 1 while pending, or a
  * terminal negative errno. Does not sleep or mutate the RFIC. Keep `wait`
- * at a stable address until terminal poll; observation failure
+ * at a stable address until terminal poll; observation failure or timeout
  * latches the PHY unknown so callers cannot start another mutation. */
 int32_t ad9361_status_wait_poll(struct ad9361_rf_phy *phy,
 		struct ad9361_status_wait *wait);

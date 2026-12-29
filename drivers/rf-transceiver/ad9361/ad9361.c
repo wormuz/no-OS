@@ -1672,8 +1672,18 @@ int32_t ad9361_status_wait_poll(struct ad9361_rf_phy *phy,
 	    ((uint32_t)ret == wait->done_state))
 		return ad9361_status_wait_finish(phy, wait, 0);
 
-	/* Only the observed state or an observation error can retire this wait.
-	 * Poll spacing limits bus traffic; elapsed time is not an RFIC result. */
+	/* now_us predates this observation, so a caller that was descheduled
+	 * before the read or between the read and here cannot turn a finished
+	 * operation into a timeout: only a chip still busy after its documented
+	 * maximum time gets here. */
+	if (now_us - wait->start_us >= wait->timeout_us) {
+		ad9361_mark_calibration_state_unknown(phy);
+		dev_err(&phy->spi->dev,
+			"Status TIMEOUT (0x%"PRIX32", 0x%"PRIX32")",
+			wait->reg, wait->mask);
+		return ad9361_status_wait_finish(phy, wait, -ETIMEDOUT);
+	}
+
 	now = no_os_get_time();
 	now_us = (uint64_t)now.s * 1000000ULL + now.us;
 	wait->poll_not_before_us = now_us + wait->poll_delay_us;
@@ -1716,7 +1726,11 @@ static uint32_t ad9361_div_round_up_u32(uint32_t numerator,
 }
 
 /* UG-570 Eq. 2. REF_CLK is the external reference and Scale is the
- * configured RX/TX reference scaler. parent_rate is REF_CLK * Scale. */
+ * configured RX/TX reference scaler. parent_rate is REF_CLK * Scale.
+ * Eq. 2 is the maximum VCO calibration time. The 120 us added below covers
+ * the lock itself: loop settling, typically 60 us - 37 us = 23 us (p. 18 typical
+ * calibration plus lock, less the Table 4 calibration time), and the lock
+ * detector count, at most 2048 REF_CLK cycles (Table 7), 53 us at 38.4 MHz. */
 static int32_t ad9361_rfpll_vco_cal_timeout_for_rate(
 		struct ad9361_rf_phy *phy, bool tx, uint32_t scaled_ref_clk_hz,
 		uint32_t *timeout_us);
@@ -2959,6 +2973,12 @@ static int32_t ad9361_ensm_transition_finish(
 	return status;
 }
 
+/* Hang guard for ENSM states. UG-570 p. 26 gives the slowest documented step,
+ * the FLUSH states: six ADC_CLK/64 cycles, 15.36 us at the 25 MHz minimum ADC
+ * clock, plus 2 us of synthesizer load delay. The manual gives no maximum for
+ * a whole transition; 10 ms is this driver's own allowance, not a manual value. */
+#define AD9361_ENSM_TIMEOUT_US 10000U
+
 #define AD9361_ENSM_STABLE_STATE_VALUES ((uint16_t)( \
 	(1U << ENSM_STATE_SLEEP_WAIT) | (1U << ENSM_STATE_ALERT) | \
 	(1U << ENSM_STATE_TX) | (1U << ENSM_STATE_RX) | \
@@ -3048,7 +3068,7 @@ int32_t ad9361_ensm_transition_poll(struct ad9361_rf_phy *phy,
 		if (!job->wait.active && !job->wait.terminal) {
 			ret = ad9361_status_wait_start_values(
 				phy, REG_STATE, ENSM_STATE(~0),
-				AD9361_ENSM_STABLE_STATE_VALUES, 10000U, 120U,
+				AD9361_ENSM_STABLE_STATE_VALUES, AD9361_ENSM_TIMEOUT_US, 120U,
 				&job->wait);
 			if (ret < 0) {
 				ad9361_mark_calibration_state_unknown(phy);
@@ -3119,7 +3139,7 @@ int32_t ad9361_ensm_transition_poll(struct ad9361_rf_phy *phy,
 		if (!job->wait.active && !job->wait.terminal) {
 			ret = ad9361_status_wait_start(phy, REG_STATE,
 					ENSM_STATE(~0), ENSM_STATE_ALERT,
-					10000U, 120U, &job->wait);
+					AD9361_ENSM_TIMEOUT_US, 120U, &job->wait);
 			if (ret < 0) {
 				ad9361_mark_calibration_state_unknown(phy);
 				return ad9361_ensm_transition_finish(phy, job, ret);
@@ -3165,7 +3185,7 @@ int32_t ad9361_ensm_transition_poll(struct ad9361_rf_phy *phy,
 		if (!job->wait.active && !job->wait.terminal) {
 			ret = ad9361_status_wait_start(phy, REG_STATE,
 					ENSM_STATE(~0), job->target_state,
-					10000U, 120U, &job->wait);
+					AD9361_ENSM_TIMEOUT_US, 120U, &job->wait);
 			if (ret < 0) {
 				ad9361_mark_calibration_state_unknown(phy);
 				return ad9361_ensm_transition_finish(phy, job, ret);
@@ -4757,6 +4777,7 @@ int32_t ad9361_bbdc_calibration_start(struct ad9361_rf_phy *phy,
 	if (ret < 0)
 		goto fail_closed;
 
+	/* UG-570, Baseband DC Offset Calibration: 404,000 CLKRF cycles. */
 	ret = ad9361_calibration_time_from_cycles(phy, 404000ULL,
 						  &timeout_us);
 	if (ret < 0) {
@@ -5047,10 +5068,21 @@ int32_t ad9361_calibration_wait_poll(struct ad9361_rf_phy *phy,
 		}
 	}
 
+	/* now_us predates the observation above: a late caller sees the finished
+	 * state first and cannot time out. CTRL_OUT may have missed an edge, so
+	 * the self-clearing register bit decides at the deadline. */
+	if (now_us - wait->start_us >= wait->timeout_us) {
+		ret = ad9361_spi_readf(phy->spi, REG_CALIBRATION_CTRL, wait->mask);
+		if (ret == 0)
+			return ad9361_calibration_wait_terminal(phy, wait, 0);
+		dev_err(&phy->spi->dev, "Calibration timeout (mask 0x%"PRIX32")",
+			wait->mask);
+		return ad9361_calibration_wait_quarantine(
+			phy, wait, ret < 0 ? ret : -ETIMEDOUT);
+	}
+
 	now = no_os_get_time();
 	now_us = (uint64_t)now.s * 1000000ULL + now.us;
-	/* Retain ownership until the hardware reports completion or observation
-	 * fails. The historical timeout argument does not bound the operation. */
 	wait->poll_not_before_us = now_us + wait->poll_delay_us;
 	return 1;
 }
@@ -5317,9 +5349,14 @@ int32_t ad9361_tx_quad_calibration_attempt_start(
 		return ret;
 	}
 
-	ret = ad9361_calibration_time_from_cycles(
-		phy, (phy->pdata->rx2tx2 ? 2ULL : 1ULL) * 94464ULL,
-		&timeout_us);
+	/* UG-570 Eq. 11 counts clocks at the TX FIR output, that is CLKTF. CLKRF
+	 * can be twice as fast and would halve the bound. */
+	if (!phy->clks[CLKTF_CLK])
+		ret = -EINVAL;
+	else
+		ret = ad9361_calibration_time_from_rate(
+			(phy->pdata->rx2tx2 ? 2ULL : 1ULL) * 94464ULL,
+			phy->clks[CLKTF_CLK]->rate, 1200U, &timeout_us);
 	if (ret < 0) {
 		ad9361_mark_calibration_state_unknown(phy);
 		return ret;
@@ -11142,7 +11179,7 @@ int32_t ad9361_setup_transaction_poll(
 		ret = ad9361_status_wait_start(
 			phy, REG_STATE, ENSM_STATE(~0),
 			phy->pdata->fdd ? ENSM_STATE_FDD : ENSM_STATE_RX,
-			10000U, 120U, &transaction->post_calibration_wait);
+			AD9361_ENSM_TIMEOUT_US, 120U, &transaction->post_calibration_wait);
 		if (ret < 0) {
 			ad9361_mark_calibration_state_unknown(phy);
 			return ad9361_setup_transaction_finish(transaction, ret);
@@ -14725,9 +14762,9 @@ int32_t ad9361_bbpll_rate_transaction_start(
 	if (ad9361_operation_busy(phy))
 		return -EBUSY;
 
-	/* UG-570 Eq. 1: REG_SDM_CTRL selects REFCLK/4 for BBPLL calibration. */
+	/* UG-570 Eq. 1 (REF_CLK x Scale, divide setting 4 in REG_SDM_CTRL). */
 	ret = ad9361_calibration_time_from_rate(
-		4ULL * 3456ULL, phy->clk_refin->rate, 120U, &timeout_us);
+		4ULL * 3456ULL, parent_rate, 120U, &timeout_us);
 	if (ret < 0)
 		return ret;
 
