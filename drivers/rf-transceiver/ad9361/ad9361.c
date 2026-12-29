@@ -7342,8 +7342,8 @@ static int32_t ad9361_auxadc_setup(struct ad9361_rf_phy *phy,
  */
 int32_t ad9361_get_temp(struct ad9361_rf_phy *phy, int32_t *temp)
 {
-	int32_t ret, restore_ret;
-	int8_t val = 0;
+	int32_t ret;
+	int8_t val;
 
 	if (!phy || !phy->spi || !temp)
 		return -EINVAL;
@@ -7352,28 +7352,13 @@ int32_t ad9361_get_temp(struct ad9361_rf_phy *phy, int32_t *temp)
 	if (ad9361_operation_busy(phy))
 		return -EBUSY;
 
-	ret = ad9361_spi_writef(phy->spi, REG_AUXADC_CONFIG, AUXADC_POWER_DOWN, 1);
-	if (ret < 0) {
-		restore_ret = ad9361_spi_writef(phy->spi, REG_AUXADC_CONFIG,
-						AUXADC_POWER_DOWN, 0);
-		if (restore_ret < 0) {
-			dev_err(&phy->spi->dev,
-				"Unable to restore AUX ADC power after setup failure");
-			ad9361_mark_calibration_state_unknown(phy);
-		}
-		return ret;
-	}
+	/* The chip measures by itself every period of 0x00D and the result is one
+	 * byte, so nothing has to stop for the read. Writing here would fail
+	 * during a scheduled sweep, which owns the register writes. */
 	ret = ad9361_spi_read(phy->spi, REG_TEMPERATURE);
-	if (ret >= 0)
-		val = (int8_t)ret;
-	restore_ret = ad9361_spi_writef(phy->spi, REG_AUXADC_CONFIG,
-					AUXADC_POWER_DOWN, 0);
-	if (restore_ret < 0)
-		ad9361_mark_calibration_state_unknown(phy);
 	if (ret < 0)
 		return ret;
-	if (restore_ret < 0)
-		return restore_ret;
+	val = (int8_t)ret;
 
 	/* REG_TEMPERATURE is signed: 0xE7 is -21.9 C, not 202.6 C. */
 	*temp = NO_OS_DIV_ROUND_CLOSEST(val * 1000000, 1140);
