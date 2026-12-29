@@ -6745,6 +6745,12 @@ int32_t ad9361_rf_port_setup(struct ad9361_rf_phy *phy, bool is_out,
 		}
 	}
 
+	if (rx_inputs > 8) {
+		/* TX_MON is not an INPUT_SELECT choice: keep its RX bits. */
+		ret = ad9361_spi_writef(phy->spi, REG_INPUT_SELECT, TX_OUTPUT, txb);
+		goto written;
+	}
+
 	if (rx_inputs < 3)
 		val = 3 << (rx_inputs * 2);
 	else
@@ -6757,6 +6763,7 @@ int32_t ad9361_rf_port_setup(struct ad9361_rf_phy *phy, bool is_out,
 		__func__, val);
 
 	ret = ad9361_spi_write(phy->spi, REG_INPUT_SELECT, val);
+written:
 	if (ret < 0) {
 		ad9361_mark_calibration_state_unknown(phy);
 		return ret;
