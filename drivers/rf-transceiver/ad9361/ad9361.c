@@ -3737,6 +3737,12 @@ int32_t ad9361_set_gain_ctrl_mode(struct ad9361_rf_phy *phy,
 		goto out;
 	}
 
+	/* ad9361_gc_update() below derives the AGC timing from agc_mode[]. Refuse
+	 * a profile it cannot program while the receiver is still untouched. */
+	rc = ad9361_gc_preflight(phy, phy->agc_mode[0], phy->agc_mode[1]);
+	if (rc < 0)
+		goto out;
+
 	rc = ad9361_en_dis_rx(phy, gain_ctrl->ant, RX_DISABLE);
 	if (rc) {
 		dev_err(dev, "Unable to disable rx%"PRIu32, gain_ctrl->ant);
