@@ -69,6 +69,9 @@ const bool has_split_gt = HAVE_SPLIT_GAIN_TABLE;
 
 #define SYNTH_LUT_SIZE	53
 
+#if !defined(BLADERF_NIOS_BUILD)
+/* NIOS always runs FDD independent mode (ad936x_params.c), which uses
+ * SynthLUT_TDD; its RAM has no room for a table it never reads. */
 static const struct SynthLUT SynthLUT_FDD[LUT_FTDD_ENT][SYNTH_LUT_SIZE] = {
 	{
 		{12605, 13, 1, 4, 2, 15, 12, 7, 14, 6, 14, 5, 15},  /* 40 MHz */
@@ -234,6 +237,7 @@ static const struct SynthLUT SynthLUT_FDD[LUT_FTDD_ENT][SYNTH_LUT_SIZE] = {
 		{5997, 6, 2, 7, 3, 15, 13, 16, 15, 6, 13, 5, 14},
 	}
 };
+#endif
 
 static const struct SynthLUT SynthLUT_TDD[LUT_FTDD_ENT][SYNTH_LUT_SIZE] = {
 	{
@@ -2583,8 +2587,12 @@ static int32_t ad9361_rfpll_vco_init(struct ad9361_rf_phy *phy,
 
 	if ((phy->pdata->fdd && !phy->pdata->fdd_independent_mode)
 	    && fdd_lo_different) {
+#if defined(BLADERF_NIOS_BUILD)
+		return -EINVAL;
+#else
 		tab = &SynthLUT_FDD[range][0];
 		use_tdd_table = false;
+#endif
 	} else {
 		tab = &SynthLUT_TDD[range][0];
 		use_tdd_table = true;
