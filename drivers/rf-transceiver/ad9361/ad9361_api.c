@@ -4139,8 +4139,6 @@ int32_t ad9361_do_dcxo_tune_fine(struct ad9361_rf_phy *phy,
 int32_t ad9361_get_temperature(struct ad9361_rf_phy *phy,
 			       int32_t *temp)
 {
-	int32_t ret;
-
 	if (!phy || !phy->spi || !temp)
 		return -EINVAL;
 	if (ad9361_calibration_state_unknown(phy))
@@ -4148,9 +4146,5 @@ int32_t ad9361_get_temperature(struct ad9361_rf_phy *phy,
 	if (ad9361_operation_busy(phy))
 		return -EBUSY;
 
-	ret = ad9361_get_temp(phy);
-	if (ret < 0)
-		return ret;
-	*temp = ret;
-	return 0;
+	return ad9361_get_temp(phy, temp);
 }

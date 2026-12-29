@@ -7272,14 +7272,15 @@ static int32_t ad9361_auxadc_setup(struct ad9361_rf_phy *phy,
 /**
  * Get the measured temperature of the device.
  * @param phy The AD9361 state structure.
- * @return The measured temperature of the device.
+ * @param temp The temperature in mdegC. It can be negative, like an error.
+ * @return 0 in case of success, negative error code otherwise.
  */
-int32_t ad9361_get_temp(struct ad9361_rf_phy *phy)
+int32_t ad9361_get_temp(struct ad9361_rf_phy *phy, int32_t *temp)
 {
 	int32_t ret, restore_ret;
-	uint32_t val;
+	int8_t val = 0;
 
-	if (!phy || !phy->spi)
+	if (!phy || !phy->spi || !temp)
 		return -EINVAL;
 	if (ad9361_calibration_state_unknown(phy))
 		return -EIO;
@@ -7299,7 +7300,7 @@ int32_t ad9361_get_temp(struct ad9361_rf_phy *phy)
 	}
 	ret = ad9361_spi_read(phy->spi, REG_TEMPERATURE);
 	if (ret >= 0)
-		val = ret;
+		val = (int8_t)ret;
 	restore_ret = ad9361_spi_writef(phy->spi, REG_AUXADC_CONFIG,
 					AUXADC_POWER_DOWN, 0);
 	if (restore_ret < 0)
@@ -7309,7 +7310,10 @@ int32_t ad9361_get_temp(struct ad9361_rf_phy *phy)
 	if (restore_ret < 0)
 		return restore_ret;
 
-	return NO_OS_DIV_ROUND_CLOSEST(val * 1000000, 1140);
+	/* REG_TEMPERATURE is signed: 0xE7 is -21.9 C, not 202.6 C. */
+	*temp = NO_OS_DIV_ROUND_CLOSEST(val * 1000000, 1140);
+
+	return 0;
 }
 
 /**
