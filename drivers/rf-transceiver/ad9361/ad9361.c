@@ -13537,7 +13537,7 @@ int32_t ad9361_parse_fir_with_cleanup(struct ad9361_rf_phy *phy,
 			if (ret == 3)
 				continue;
 			else
-				tx = -1;
+				rx = -1;
 		}
 
 		if (rtx < 0) {
