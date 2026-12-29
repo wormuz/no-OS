@@ -611,6 +611,9 @@ split_gain_table_abs_gain[RXGAIN_TBLS_END][SIZE_SPLIT_TABLE] = {
 };
 #endif
 
+/* Entries of the table below before its end mark: full, then split. */
+#define GAIN_TABLE_COUNT ((1 + HAVE_SPLIT_GAIN_TABLE) * RXGAIN_TBLS_END)
+
 struct gain_table_info ad9361_adi_gt_info[] = {
 	{
 		.start = 0,
@@ -1853,7 +1856,7 @@ static int32_t ad9361_validate_current_gain_table(
 	if (!phy || !phy->gt_info)
 		return -EINVAL;
 	if (phy->current_table == NO_GAIN_TABLE ||
-	    phy->current_table >= RXGAIN_TBLS_END ||
+	    phy->current_table >= GAIN_TABLE_COUNT ||
 	    !phy->gt_info[phy->current_table].abs_gain_tbl ||
 	    !phy->gt_info[phy->current_table].max_index)
 		return -EIO;
@@ -2024,13 +2027,13 @@ int32_t ad9361_gain_table_transaction_start(
 	if (ad9361_operation_busy(phy))
 		return -EBUSY;
 	band = (uint32_t)ad9361_gt_tableindex(phy, frequency_hz);
-	if (band >= RXGAIN_TBLS_END)
+	if (band >= GAIN_TABLE_COUNT)
 		return -EINVAL;
 	info = &phy->gt_info[band];
 	if (frequency_hz <= info->start || frequency_hz > info->end)
 		return -EINVAL;
 	if (phy->current_table != NO_GAIN_TABLE &&
-	    phy->current_table >= RXGAIN_TBLS_END)
+	    phy->current_table >= GAIN_TABLE_COUNT)
 		return -EIO;
 
 	ret = ad9361_gain_table_load_start(
@@ -2278,7 +2281,7 @@ int32_t ad9361_gain_table_transaction_poll(
 		return transaction->phy == phy ? transaction->terminal_status : -EINVAL;
 	if (!transaction->active || transaction->phy != phy ||
 	    phy->gain_table_transaction != transaction || !phy->spi ||
-	    transaction->band >= RXGAIN_TBLS_END ||
+	    transaction->band >= GAIN_TABLE_COUNT ||
 	    transaction->stage > AD9361_GAIN_TABLE_RX2_INDEX) {
 		if (transaction->phy) {
 			transaction->phy->current_table = NO_GAIN_TABLE;
@@ -5204,7 +5207,7 @@ static int32_t ad9361_rf_dc_offset_timeout_us(struct ad9361_rf_phy *phy,
 	if (!phy || !phy->pdata || !timeout_us || !phy->clks[CLKRF_CLK] ||
 	    phy->clks[CLKRF_CLK]->rate == 0 || !phy->gt_info)
 		return -EINVAL;
-	if (phy->current_table >= RXGAIN_TBLS_END ||
+	if (phy->current_table >= GAIN_TABLE_COUNT ||
 	    !phy->gt_info[phy->current_table].max_index)
 		return -EIO;
 
