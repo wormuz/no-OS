@@ -1725,12 +1725,16 @@ static uint32_t ad9361_div_round_up_u32(uint32_t numerator,
 	return numerator / denominator + (numerator % denominator != 0);
 }
 
+/* Room for a PLL to settle and report lock after its VCO calibration. UG-570
+ * has no maximum for it: p. 18 only gives a typical 45 to 60 us for calibration
+ * plus lock of the RFPLL, and nothing for the BBPLL. A guard that is too short
+ * quarantines a working chip, one that is too long only delays the report of a
+ * dead one, so this is the driver's own 10 ms, not a manual value. */
+#define AD9361_PLL_LOCK_ALLOWANCE_US 10000U
+
 /* UG-570 Eq. 2. REF_CLK is the external reference and Scale is the
  * configured RX/TX reference scaler. parent_rate is REF_CLK * Scale.
- * Eq. 2 is the maximum VCO calibration time. The 120 us added below covers
- * the lock itself: loop settling, typically 60 us - 37 us = 23 us (p. 18 typical
- * calibration plus lock, less the Table 4 calibration time), and the lock
- * detector count, at most 2048 REF_CLK cycles (Table 7), 53 us at 38.4 MHz. */
+ * Eq. 2 is the maximum VCO calibration time, without the lock that follows. */
 static int32_t ad9361_rfpll_vco_cal_timeout_for_rate(
 		struct ad9361_rf_phy *phy, bool tx, uint32_t scaled_ref_clk_hz,
 		uint32_t *timeout_us);
@@ -1787,10 +1791,12 @@ static int32_t ad9361_rfpll_vco_cal_timeout_for_rate(
 	count_and_alc_us = count_time_us + wait_alc_us;
 	/* Guard the multiply/add so malformed low reference rates still return
 	 * -ERANGE exactly when the full timeout cannot fit in uint32_t. */
-	if (wait2_us > UINT32_MAX - 122U ||
-	    count_and_alc_us > (UINT32_MAX - wait2_us - 122U) / 9U)
+	if (wait2_us > UINT32_MAX - 2U - AD9361_PLL_LOCK_ALLOWANCE_US ||
+	    count_and_alc_us > (UINT32_MAX - wait2_us - 2U -
+				AD9361_PLL_LOCK_ALLOWANCE_US) / 9U)
 		return -ERANGE;
-	total_us = 2U + wait2_us + 9U * count_and_alc_us + 120U;
+	total_us = 2U + wait2_us + 9U * count_and_alc_us +
+		AD9361_PLL_LOCK_ALLOWANCE_US;
 	*timeout_us = (uint32_t)total_us;
 	return 0;
 }
@@ -7700,23 +7706,13 @@ int32_t ad9361_ensm_set_state(struct ad9361_rf_phy *phy, uint8_t ensm_state,
 		if ((phy->curr_ensm_state != ENSM_STATE_ALERT)
 		    && (val & (FORCE_RX_ON | FORCE_TX_ON))) {
 			uint32_t val2 = val;
-			uint32_t timeout_us;
 
 			val2 &= ~(FORCE_TX_ON | FORCE_RX_ON);
 			val2 |= TO_ALERT | FORCE_ALERT_STATE;
 			ENSM_WRITE(ad9361_spi_write(spi, REG_ENSM_CONFIG_1, val2));
-			if (!phy->clks[ADC_CLK] || !phy->clks[ADC_CLK]->rate) {
-				rc = -EIO;
-				goto out;
-			}
-			rc = ad9361_calibration_time_from_rate(
-				6ULL * 64ULL, phy->clks[ADC_CLK]->rate, 120U,
-				&timeout_us);
-			if (rc < 0)
-				goto out;
 			rc = ad9361_wait_status_timeout(
 				phy, REG_STATE, ENSM_STATE(~0), ENSM_STATE_ALERT,
-				timeout_us, 120U);
+				AD9361_ENSM_TIMEOUT_US, 120U);
 			if (rc < 0)
 				goto out;
 		} else {
@@ -14774,9 +14770,11 @@ int32_t ad9361_bbpll_rate_transaction_start(
 	if (ad9361_operation_busy(phy))
 		return -EBUSY;
 
-	/* UG-570 Eq. 1 (REF_CLK x Scale, divide setting 4 in REG_SDM_CTRL). */
+	/* UG-570 Eq. 1. The manual does not define its DivideSetting; 4 is the
+	 * reference divider this driver selects in REG_SDM_CTRL. */
 	ret = ad9361_calibration_time_from_rate(
-		4ULL * 3456ULL, parent_rate, 120U, &timeout_us);
+		4ULL * 3456ULL, parent_rate, AD9361_PLL_LOCK_ALLOWANCE_US,
+		&timeout_us);
 	if (ret < 0)
 		return ret;
 
