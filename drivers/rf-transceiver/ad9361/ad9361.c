@@ -13091,6 +13091,8 @@ int32_t ad9361_fir_load_transaction_poll(
 		}
 		transaction->fir_conf = FIR_NUM_TAPS(transaction->ntaps / 16 - 1) |
 			FIR_SELECT(transaction->dest) | FIR_START_CLK;
+		if (!transaction->is_rx && transaction->gain_dB == -6)
+			transaction->fir_conf |= TX_FIR_GAIN_6DB;
 		transaction->stage = AD9361_FIR_LOAD_WRITE_CONF;
 		return 1;
 	case AD9361_FIR_LOAD_WRITE_CONF:
