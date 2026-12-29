@@ -11496,7 +11496,7 @@ int32_t ad9361_tx_quad_calibration_transaction_poll(
 			 * child can reserve the PHY for its retained phases. */
 			phy->tx_quad_transaction = NULL;
 			ret = ad9361_tx_quad_calibration_job_start(
-				phy, phy->current_rx_bw_Hz, phy->current_tx_bw_Hz,
+				phy, phy->current_rx_bw_Hz / 2, phy->current_tx_bw_Hz / 2,
 				transaction->rx_phase, &transaction->job);
 			phy->tx_quad_transaction = transaction;
 			if (ret < 0) {
