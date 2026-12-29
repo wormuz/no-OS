@@ -2973,10 +2973,16 @@ static int32_t ad9361_ensm_transition_finish(
 	return status;
 }
 
-/* Hang guard for ENSM states. UG-570 p. 26 gives the slowest documented step,
- * the FLUSH states: six ADC_CLK/64 cycles, 15.36 us at the 25 MHz minimum ADC
- * clock, plus 2 us of synthesizer load delay. The manual gives no maximum for
- * a whole transition; 10 ms is this driver's own allowance, not a manual value. */
+/* Hang guard for ENSM states. UG-570 gives no maximum for a whole transition,
+ * only for its parts. At their slowest clocks (25 MHz ADC, 10 MHz scaled
+ * reference) these add up to 1.2 ms:
+ *   FLUSH, p. 26: 6 * 64 / ADC_CLK                                15.4 us
+ *   synthesizer load delay, p. 26                                  2 us
+ *   VCO calibration, eq. 2, VCO Cal Count 3 (Ncount 1024)        973 us
+ *   lock detector, table 7, longest count: 2048 REF_CLK cycles   204.8 us
+ * A synthesizer that failed to calibrate keeps the ENSM in ALERT for good
+ * (p. 26), so waiting longer cannot help. 10 ms is this driver's own allowance
+ * above that sum, not a manual value. */
 #define AD9361_ENSM_TIMEOUT_US 10000U
 
 #define AD9361_ENSM_STABLE_STATE_VALUES ((uint16_t)( \
