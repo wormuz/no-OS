@@ -1992,11 +1992,17 @@ int32_t ad9361_set_rx_gain_control_mode(struct ad9361_rf_phy *phy,
 	if (gc_mode > RF_GAIN_HYBRID_AGC)
 		return -EINVAL;
 	{
-		int32_t ret = ad9361_set_gain_ctrl_mode(phy, &gc);
-		if (ret < 0)
+		uint8_t old_mode = phy->agc_mode[ch];
+		int32_t ret;
+
+		/* ad9361_gc_update() picks the measurement duration by this mode. */
+		phy->agc_mode[ch] = gc_mode;
+		ret = ad9361_set_gain_ctrl_mode(phy, &gc);
+		if (ret < 0) {
+			phy->agc_mode[ch] = old_mode;
 			return ret;
+		}
 	}
-	phy->agc_mode[ch] = gc_mode;
 	return 0;
 }
 
