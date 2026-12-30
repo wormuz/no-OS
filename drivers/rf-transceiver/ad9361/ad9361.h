@@ -4276,6 +4276,7 @@ struct ad9361_setup_transaction {
 	uint32_t post_cp_mux_rate; /* ad9361_to_clk() units */
 	uint32_t synth_ref_freq_hz;
 	uint32_t bb_ref_freq_hz;
+	bool tx_atten_maxed;
 	uint32_t bb_ref_scaled_rate_hz;
 	uint32_t bbpll_freq_hz;
 	uint32_t refclk_round_rate_hz;

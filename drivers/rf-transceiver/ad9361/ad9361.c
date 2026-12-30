@@ -10617,6 +10617,19 @@ int32_t ad9361_setup_transaction_poll(
 	polled_stage = transaction->stage;
 	switch (transaction->stage) {
 	case AD9361_SETUP_TRANSACTION_PRE_AUXDAC:
+		/* Both TX attenuators at 89.75 dB before the rest of setup: their
+		 * reset value holds until the write after the calibrations. */
+		if (!transaction->tx_atten_maxed) {
+			/* REG_TX2_ATTEN_1 down to REG_TX1_ATTEN_0. */
+			uint8_t atten_max[4] = { 89750 / 250 >> 8, 89750 / 250 & 0xff,
+						 89750 / 250 >> 8, 89750 / 250 & 0xff };
+
+			ret = ad9361_spi_writem(phy->spi, REG_TX2_ATTEN_1, atten_max, 4);
+			if (ret < 0)
+				goto prefix_failure;
+			transaction->tx_atten_maxed = true;
+			return 1;
+		}
 		ret = ad9361_setup_auxdac_step(phy, &transaction->prefix_cursor);
 		if (ret < 0)
 			goto prefix_failure;
