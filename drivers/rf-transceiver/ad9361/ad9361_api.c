@@ -3290,8 +3290,7 @@ int32_t ad9361_get_tx_rssi(struct ad9361_rf_phy *phy,
 
 	val *= RSSI_RESOLUTION;
 
-	*rssi_db_x_1000 = ((val / RSSI_MULTIPLIER) * 1000) +
-			  (val % RSSI_MULTIPLIER);
+	*rssi_db_x_1000 = val * 1000 / RSSI_MULTIPLIER;
 
 	return 0;
 }
