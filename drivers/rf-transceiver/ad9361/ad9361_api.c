@@ -251,6 +251,9 @@ int32_t ad9361_init_transaction_start(
 		init_param->trx_synthesizer_target_fref_overwrite_hz;
 	phy->pdata->qec_tracking_slow_mode_en =
 		init_param->qec_tracking_slow_mode_enable;
+	phy->pdata->tx_quad_cal_deferred =
+		init_param->tx_quad_calibration_deferred;
+	phy->manual_tx_quad_cal_en = phy->pdata->tx_quad_cal_deferred;
 
 	/* ENSM Control */
 	phy->pdata->ensm_pin_pulse_mode = init_param->ensm_enable_pin_pulse_mode_enable;

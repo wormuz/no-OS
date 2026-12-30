@@ -9250,7 +9250,7 @@ void ad9361_clear_state(struct ad9361_rf_phy *phy)
 	phy->prev_ensm_state = 0;
 	phy->curr_ensm_state = 0;
 	phy->auto_cal_en = false;
-	phy->manual_tx_quad_cal_en = false;
+	phy->manual_tx_quad_cal_en = phy->pdata && phy->pdata->tx_quad_cal_deferred;
 	ad9361_invalidate_tx_quad_calib(phy);
 	phy->flags = 0;
 	phy->current_rx_bw_Hz = 0;
@@ -9585,6 +9585,12 @@ int32_t ad9361_setup_calibration_transaction_poll(
 		phy->current_tx_bw_Hz = transaction->tx_bw;
 		phy->current_bw_valid = true;
 		phy->last_tx_quad_cal_phase = ~0;
+		/* UG-570 names no RX calibration that uses the TX result, and the TX
+		 * attenuation is not set yet. */
+		if (phy->manual_tx_quad_cal_en) {
+			transaction->stage = AD9361_SETUP_CAL_TRACKING;
+			return 1;
+		}
 		phy->setup_calibration_transaction = NULL;
 		ret = ad9361_tx_quad_calibration_transaction_start(
 			phy, -1, &transaction->tx_quad_job);

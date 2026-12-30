@@ -64,6 +64,10 @@ typedef struct {
 	uint8_t		split_gain_table_mode_enable;	/* adi,split-gain-table-mode-enable */
 	uint32_t	trx_synthesizer_target_fref_overwrite_hz;	/* adi,trx-synthesizer-target-fref-overwrite-hz */
 	uint8_t		qec_tracking_slow_mode_enable;	/* adi,qec-tracking-slow-mode-enable */
+	/* 1: setup leaves out the TX quadrature calibration and rate, bandwidth and
+	 * FIR changes only mark it stale. The caller runs
+	 * ad9361_ensure_tx_quad_calib() before it lets TX out. */
+	uint8_t		tx_quad_calibration_deferred;
 	/* ENSM Control */
 	uint8_t		ensm_enable_pin_pulse_mode_enable;	/* adi,ensm-enable-pin-pulse-mode-enable */
 	uint8_t		ensm_enable_txnrx_control_enable;	/* adi,ensm-enable-txnrx-control-enable */
