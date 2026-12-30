@@ -10794,6 +10794,12 @@ int32_t ad9361_setup_transaction_poll(
 			AD9361_SETUP_TRANSACTION_POST_CLOCK_CHAIN_SETUP;
 		return 1;
 	case AD9361_SETUP_TRANSACTION_POST_CLOCK_CHAIN_SETUP:
+		/* The clocks run now: make the attenuation written before them act
+		 * on the chip, ahead of the calibrations. */
+		ret = ad9361_spi_writef(phy->spi, REG_TX2_DIG_ATTEN,
+					IMMEDIATELY_UPDATE_TPC_ATTEN, 1);
+		if (ret < 0)
+			goto prefix_failure;
 		if (!phy->pdata->rx2tx2) {
 			phy->pdata->rx1tx1_mode_use_tx_num =
 				no_os_clamp_t(uint32_t,
